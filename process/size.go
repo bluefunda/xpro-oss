@@ -26,16 +26,22 @@ func (p *Pipeline) fileSizes(entries []fs.DirEntry) map[string]int64 {
 	return sizes
 }
 
+// rejectedFile is a file refused before it was read, with the reason.
+type rejectedFile struct {
+	name string
+	err  error
+}
+
 // splitOversized separates files larger than MaxFileSize from names, returning
-// the files to process and one error per rejected file.
-func (p *Pipeline) splitOversized(names []string, sizes map[string]int64) (kept []string, rejected []error) {
+// the files to process and the rejected ones with their errors.
+func (p *Pipeline) splitOversized(names []string, sizes map[string]int64) (kept []string, rejected []rejectedFile) {
 	if p.MaxFileSize <= 0 {
 		return names, nil
 	}
 	kept = make([]string, 0, len(names))
 	for _, n := range names {
 		if sz := sizes[n]; sz > p.MaxFileSize {
-			rejected = append(rejected, fmt.Errorf("%s: size %d bytes exceeds maxFileSize %d", n, sz, p.MaxFileSize))
+			rejected = append(rejected, rejectedFile{name: n, err: fmt.Errorf("%s: size %d bytes exceeds maxFileSize %d", n, sz, p.MaxFileSize)})
 			continue
 		}
 		kept = append(kept, n)

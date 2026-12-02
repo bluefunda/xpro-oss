@@ -9,6 +9,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -74,6 +75,17 @@ type Pipeline struct {
 	// Workers x batch size x file size, so these cap the file-size term.
 	MaxFileSize   int64
 	MaxBatchBytes int64
+
+	// File lifecycle (all off by default; needs a Source that implements
+	// FileOps, e.g. source.Dir or source.SFTP). OnSuccess runs only once the
+	// batch commit is confirmed; a file whose commit outcome is unknown is left
+	// untouched. OnFailure runs for files that could not be read, parsed or
+	// inserted. ClaimDir renames each file into it before reading, so two
+	// pipelines on one source never process the same file; files another
+	// pipeline claimed first are not counted in Files.
+	OnSuccess Action
+	OnFailure Action
+	ClaimDir  string
 }
 
 // defaultMaxAttempts keeps the original "retry once" behaviour.
@@ -94,8 +106,12 @@ type Result struct {
 	Batches int `json:"batches"`
 	// Skipped counts files left for a later run because they were newer than
 	// MinAge. They are not part of Files.
-	Skipped int      `json:"skipped,omitempty"`
-	Errors  []string `json:"errors,omitempty"`
+	Skipped int `json:"skipped,omitempty"`
+	// ActionErrors counts file moves/deletes (onSuccess / onFailure) that
+	// failed after the file's outcome was already known. The file keeps that
+	// outcome: an inserted file stays inserted.
+	ActionErrors int      `json:"actionErrors,omitempty"`
+	Errors       []string `json:"errors,omitempty"`
 	// ErrorsOmitted counts failures beyond the MaxErrors kept in Errors.
 	ErrorsOmitted int           `json:"errorsOmitted,omitempty"`
 	Elapsed       time.Duration `json:"elapsedNs"`
@@ -123,6 +139,11 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	maxErrors := p.MaxErrors
 	if maxErrors <= 0 {
 		maxErrors = defaultMaxErrors
+	}
+
+	ops, err := p.fileOps()
+	if err != nil {
+		return Result{}, err
 	}
 
 	entries, err := fs.ReadDir(p.Source, ".")
@@ -158,9 +179,18 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	res := Result{Files: len(names) + len(oversized), Failed: len(oversized), Batches: len(batches), Skipped: tooNew}
-	for _, e := range oversized {
-		log.Error("file too large", "err", e)
-		res.addError(maxErrors, e.Error())
+	for _, r := range oversized {
+		log.Error("file too large", "err", r.err)
+		res.addError(maxErrors, r.err.Error())
+		// A file refused for its size never reaches a batch, so give it the
+		// same OnFailure treatment here; otherwise it would sit in the source
+		// and be failed again on every run.
+		if ops != nil {
+			if aerr := apply(ops, log, p.OnFailure, tracked{name: r.name, loc: r.name}, "failure"); aerr != nil {
+				res.ActionErrors++
+				res.addError(maxErrors, aerr.Error())
+			}
+		}
 	}
 
 	skipped := 0
@@ -188,12 +218,17 @@ dispatch:
 				}
 			}()
 
-			br := p.runBatch(ctx, log, idx, names)
+			br, extras := p.runBatch(ctx, log, idx, names)
 
 			mu.Lock()
 			res.Inserted += br.Success
 			res.Failed += br.Failed
 			res.Duplicates += br.Duplicates
+			res.Files -= extras.lost
+			res.ActionErrors += len(extras.actionErrs)
+			for _, e := range extras.actionErrs {
+				res.addError(maxErrors, e.Error())
+			}
 			for _, e := range br.Errors {
 				res.addError(maxErrors, e.Error())
 			}
@@ -225,15 +260,38 @@ dispatch:
 // failures are already isolated by the Inserter and are not retried, since
 // re-running a partially-successful batch risks duplicate-key errors on the
 // rows that already committed.
-func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, names []string) db.BatchResult {
+func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, names []string) (db.BatchResult, batchExtras) {
 	var out db.BatchResult
+	var extras batchExtras
+	ops, opsErr := p.fileOps()
+	if opsErr != nil { // Run checks this up front; guard anyway.
+		out.Failed = len(names)
+		out.Errors = append(out.Errors, opsErr)
+		return out, extras
+	}
+
 	records := make([]model.Record, 0, len(names))
+	loc := make(map[string]tracked, len(names))
+	var failedFiles []tracked // read/parse failures: they get OnFailure
 	for _, name := range names {
-		raw, err := p.readFile(name)
+		where, lost, err := p.claim(ops, name)
+		if err != nil {
+			if lost {
+				extras.lost++ // another instance took it: not ours, not a failure
+				continue
+			}
+			log.Error("claim", "batch", idx, "file", name, "err", err)
+			out.Failed++
+			out.Errors = append(out.Errors, fmt.Errorf("%s: claim: %w", name, err))
+			continue // still in its original place; nothing to act on
+		}
+		f := tracked{name: name, loc: where}
+		raw, err := p.readFile(f.loc)
 		if err != nil {
 			log.Error("read", "batch", idx, "file", name, "err", err)
 			out.Failed++
 			out.Errors = append(out.Errors, fmt.Errorf("%s: read: %w", name, err))
+			failedFiles = append(failedFiles, f)
 			continue
 		}
 		rec, err := parser.Parse(name, raw, p.Mapping)
@@ -241,15 +299,56 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 			log.Error("parse", "batch", idx, "file", name, "err", err)
 			out.Failed++
 			out.Errors = append(out.Errors, fmt.Errorf("%s: %w", name, err))
+			failedFiles = append(failedFiles, f)
 			continue
 		}
 		records = append(records, rec)
+		loc[name] = f
 	}
+
+	// settle applies the lifecycle once every outcome is known.
+	settle := func(committed bool, rowFailed map[string]bool) {
+		if ops == nil {
+			return
+		}
+		for _, f := range failedFiles {
+			if err := apply(ops, log, p.OnFailure, f, "failure"); err != nil {
+				extras.actionErrs = append(extras.actionErrs, err)
+			}
+		}
+		for _, rec := range records {
+			f := loc[rec.SourceName]
+			var err error
+			switch {
+			case committed && !rowFailed[rec.SourceName]:
+				err = apply(ops, log, p.OnSuccess, f, "success")
+			case !committed:
+				err = apply(ops, log, p.OnFailure, f, "failure")
+			default: // committed, but this row was rejected
+				err = apply(ops, log, p.OnFailure, f, "failure")
+			}
+			if err != nil {
+				extras.actionErrs = append(extras.actionErrs, err)
+			}
+		}
+	}
+
 	if len(records) == 0 {
-		return out
+		settle(false, nil)
+		return out, extras
 	}
 
 	result, err := p.insertWithRetry(ctx, log, idx, records)
+
+	switch {
+	case err == nil:
+		settle(true, failedRows(result))
+	case errors.Is(err, db.ErrCommitUncertain):
+		// The server may have applied the batch: leave every file where it is.
+		log.Warn("commit outcome unknown, leaving files in place", "batch", idx, "files", len(records))
+	default:
+		settle(false, nil) // the whole transaction failed: nothing landed
+	}
 
 	if err != nil {
 		// Transaction-level failure: report why, not just how many.
@@ -259,7 +358,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 	out.Failed += result.Failed
 	out.Duplicates += result.Duplicates
 	out.Errors = append(out.Errors, result.Errors...)
-	return out
+	return out, extras
 }
 
 // wholeBatchFailed reports whether InsertBatch failed at the transaction level

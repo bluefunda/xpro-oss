@@ -50,6 +50,11 @@ type Options struct {
 	// Memory bounds; see process.Pipeline. 0 = unlimited.
 	MaxFileSize   int64
 	MaxBatchBytes int64
+
+	// File lifecycle; see process.Pipeline. The zero value leaves files alone.
+	OnSuccess process.Action
+	OnFailure process.Action
+	ClaimDir  string
 }
 
 // Handlers holds the dependencies every HTTP handler needs.

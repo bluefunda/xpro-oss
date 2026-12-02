@@ -132,6 +132,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		MinAge:           h.opts.MinAge,
 		MaxFileSize:      h.opts.MaxFileSize,
 		MaxBatchBytes:    h.opts.MaxBatchBytes,
+		OnSuccess:        h.opts.OnSuccess,
+		OnFailure:        h.opts.OnFailure,
+		ClaimDir:         h.opts.ClaimDir,
 	}
 	return p.Run(ctx)
 }

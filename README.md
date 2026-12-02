@@ -102,6 +102,10 @@ source:
   # exclude: ["*.part", "tmp_*"]   # exclude wins over include
   # minAge: 30s             # skip files modified more recently than this (still uploading)
   # maxFileSize: 10485760   # bytes; a larger file fails before it is read (0 = no limit)
+  # File lifecycle (all off by default). Directories are relative to the source path.
+  # onSuccess: {action: move, dir: archive}   # action: none | move | delete; applied after the commit is confirmed
+  # onFailure: {action: move, dir: error}     # unreadable, unparseable or rejected files
+  # claimDir: claimed                         # rename each file here before reading (needs onSuccess)
 
   sftp:
     host: ""                # direct connection — no BTP required
@@ -190,6 +194,25 @@ column filled through a `const` or XPath mapping); xpro-oss does not create one.
 database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
 `ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
 commit is still never retried.
+
+### File lifecycle and running more than once
+
+Without any of the settings above, xpro-oss reads every file on every run and never
+touches them, so a repeated `POST /process` (a client retry, an overlapping scheduler, a
+restart) inserts everything again. Set `source.onSuccess` to `move` the file into a
+directory (relative to the source path, created if missing, never overwriting) or `delete`
+it, and `source.onFailure` for files that could not be read, parsed or inserted. The action
+runs only **after the batch commit is confirmed**: a file whose commit outcome is unknown
+(`ErrCommitUncertain`) is left exactly where it is. A move or delete that fails is logged
+and counted as `actionErrors`; it never turns an inserted file into a failed one.
+
+`source.claimDir` makes each file be renamed into that directory before it is read. The
+rename is atomic, so two replicas (or two overlapping runs) can never process the same
+file: whoever loses it skips the file, which is then not counted in `files`. Files stay in
+`claimDir` until `onSuccess` / `onFailure` moves them on, so a file left there was
+interrupted, failed with `onFailure: none`, or has an unknown commit outcome, and needs a
+look. `claimDir` requires `onSuccess`. Works for local directories and SFTP; a source that
+cannot move files rejects these settings at run time.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a
