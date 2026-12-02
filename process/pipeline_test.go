@@ -390,5 +390,143 @@ func TestPipeline_RequiredFieldFailsOnlyThatFile(t *testing.T) {
 	}
 	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "missing.xml") || !strings.Contains(res.Errors[0], "required path") {
 		t.Errorf("errors = %v, want missing.xml required-path error", res.Errors)
+
+// failN returns a scriptedTarget whose first n InsertBatch calls fail the
+// whole batch with a transient error and whose next call succeeds.
+func failN(n, rows int) *scriptedTarget {
+	tg := &scriptedTarget{}
+	for i := 0; i < n; i++ {
+		tg.results = append(tg.results, db.BatchResult{Failed: rows})
+		tg.errs = append(tg.errs, driver.ErrBadConn)
+	}
+	tg.results = append(tg.results, db.BatchResult{Success: rows})
+	tg.errs = append(tg.errs, nil)
+	return tg
+}
+
+func TestPipeline_MaxAttempts(t *testing.T) {
+	tests := []struct {
+		name         string
+		attempts     int
+		failures     int
+		wantCalls    int
+		wantInserted int
+	}{
+		{"default retries once and recovers", 0, 1, 2, 2},
+		{"default gives up after one retry", 0, 5, 2, 0},
+		{"attempts=1 never retries", 1, 1, 1, 0},
+		{"attempts=4 recovers on the third try", 4, 2, 3, 2},
+		{"attempts=3 stops after three tries", 3, 5, 3, 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tg := failN(tc.failures, 2)
+			// Pad so an over-eager retry loop fails the call count, not an index panic.
+			for i := 0; i < 5; i++ {
+				tg.results = append(tg.results, db.BatchResult{Failed: 2})
+				tg.errs = append(tg.errs, driver.ErrBadConn)
+			}
+			res, _ := (&Pipeline{Source: newFakeSource(2), Mapping: compileMapping(t), Target: tg, MaxAttempts: tc.attempts}).Run(context.Background())
+			if tg.calls != tc.wantCalls || res.Inserted != tc.wantInserted {
+				t.Errorf("calls=%d inserted=%d, want calls=%d inserted=%d", tg.calls, res.Inserted, tc.wantCalls, tc.wantInserted)
+			}
+		})
+	}
+}
+
+// A non-transient error on a retry stops the retrying.
+func TestPipeline_StopsRetryingOnNonRetryableError(t *testing.T) {
+	tg := &scriptedTarget{
+		results: []db.BatchResult{{Failed: 1}, {Failed: 1}, {Success: 1}},
+		errs:    []error{driver.ErrBadConn, errors.New("ORA-00942: table or view does not exist"), nil},
+	}
+	res, _ := (&Pipeline{Source: newFakeSource(1), Mapping: compileMapping(t), Target: tg, MaxAttempts: 5}).Run(context.Background())
+	if tg.calls != 2 || res.Inserted != 0 {
+		t.Errorf("calls=%d inserted=%d, want 2 calls and no further retry", tg.calls, res.Inserted)
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	const base = 100 * time.Millisecond
+	tests := []struct {
+		retry int
+		max   time.Duration
+		want  time.Duration
+	}{
+		{1, 0, base},
+		{2, 0, 2 * base},
+		{3, 0, 4 * base},
+		{3, 250 * time.Millisecond, 250 * time.Millisecond},
+		{1, 50 * time.Millisecond, 50 * time.Millisecond},
+	}
+	for _, tc := range tests {
+		if got := backoff(base, tc.max, tc.retry, false); got != tc.want {
+			t.Errorf("backoff(retry=%d, max=%v) = %v, want %v", tc.retry, tc.max, got, tc.want)
+		}
+	}
+	if got := backoff(base, 0, 80, false); got <= 0 {
+		t.Errorf("backoff overflowed: %v", got)
+	}
+	if got := backoff(0, time.Second, 3, true); got != 0 {
+		t.Errorf("zero base delay = %v, want 0", got)
+	}
+	for i := 0; i < 200; i++ {
+		got := backoff(base, 0, 2, true)
+		if got < 0 || got > 2*base {
+			t.Fatalf("jittered backoff = %v, want within [0, %v]", got, 2*base)
+		}
+	}
+}
+
+// Cancelling the run during a backoff pause stops the retry promptly.
+func TestPipeline_RetryBackoffHonoursCancellation(t *testing.T) {
+	tg := failN(1, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	start := time.Now()
+	res, _ := (&Pipeline{Source: newFakeSource(1), Mapping: compileMapping(t), Target: tg, RetryDelay: time.Minute}).Run(ctx)
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("run took %v, the backoff pause ignored cancellation", time.Since(start))
+	}
+	if tg.calls != 1 || res.Inserted != 0 {
+		t.Errorf("calls=%d inserted=%d, want one call and no retry after cancel", tg.calls, res.Inserted)
+	}
+}
+
+// hangTarget blocks until its context ends, like a hung statement.
+type hangTarget struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (*hangTarget) DefaultBatchSize() int { return 10 }
+func (h *hangTarget) InsertBatch(ctx context.Context, recs []model.Record) (db.BatchResult, error) {
+	h.mu.Lock()
+	h.calls++
+	h.mu.Unlock()
+	<-ctx.Done()
+	return db.BatchResult{Failed: len(recs)}, fmt.Errorf("insert: %w", ctx.Err())
+}
+
+// A hung statement is cut by StatementTimeout and counted failed, instead of
+// holding its worker until the whole run times out — and is not retried.
+func TestPipeline_StatementTimeout(t *testing.T) {
+	h := &hangTarget{}
+	start := time.Now()
+	res, err := (&Pipeline{Source: newFakeSource(2), Mapping: compileMapping(t), Target: h, StatementTimeout: 50 * time.Millisecond}).Run(context.Background())
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("run took %v, statement timeout did not fire", time.Since(start))
+	}
+	if err != nil {
+		t.Errorf("err = %v, the run itself was not interrupted", err)
+	}
+	if res.Files != 2 || res.Failed != 2 || res.Inserted != 0 {
+		t.Errorf("res = %+v, want both files failed", res)
+	}
+	if h.calls != 1 {
+		t.Errorf("calls = %d, a timed-out batch must not be retried", h.calls)
+	}
+	if len(res.Errors) == 0 || !strings.Contains(res.Errors[0], "deadline exceeded") {
+		t.Errorf("errors = %v, want the deadline error", res.Errors)
 	}
 }
