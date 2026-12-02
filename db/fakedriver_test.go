@@ -24,6 +24,7 @@ type fakeDB struct {
 	failSavepoint bool
 	failRollback  bool   // fail "ROLLBACK TO SAVEPOINT"
 	badValue      string // an INSERT whose args contain this value fails
+	badErr        error  // the error such an INSERT returns (default: a plain "constraint violated")
 	failExec      bool   // fail every direct Exec (used for Exec tests)
 }
 
@@ -101,6 +102,9 @@ func (s *fakeStmt) Exec(args []driver.Value) (driver.Result, error) {
 	s.f.record(fmt.Sprintf("%s %v", s.q, args))
 	for _, a := range args {
 		if s.f.badValue != "" && a == s.f.badValue {
+			if s.f.badErr != nil {
+				return nil, s.f.badErr
+			}
 			return nil, errors.New("constraint violated")
 		}
 	}

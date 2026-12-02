@@ -86,7 +86,7 @@ All three paths are covered by unit tests against a fake `database/sql` driver, 
 were also run end to end against live PostgreSQL 16, Oracle Database Free 23ai and
 SAP HANA express 2.00.088 (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the
 [Compose examples](examples)); live databases are not part of CI. Every file is accounted
-for: `inserted + failed == files`. Unreadable or unparseable files and batch-level
+for: `inserted + duplicates + failed == files` (`duplicates` is 0 unless `target.skipDuplicates` is set). Unreadable or unparseable files and batch-level
 failures (for example a refused connection) are counted in `failed` and listed in
 `Result.Errors` (capped at 100 entries; `errorsOmitted` counts the rest).
 
@@ -122,6 +122,7 @@ target:
   database: "xpro"
   schema: "public"
   sslmode: "disable"
+  # skipDuplicates: false    # count unique-constraint violations as duplicates, not failures (see below)
 
 workers: 8
 
@@ -141,6 +142,16 @@ string and logs a warning. Unknown keys are rejected (a typo such as `xpth:` is 
 error, not a silent change of behavior). A mapping with `const:` always stores
 that value — even an empty one — while a mapping with neither `xpath` nor `const`
 stores the raw file.
+
+By default, re-running files that are already loaded fails their rows on your unique
+constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
+constraint as a **duplicate** instead (reported as `duplicates` in the run result): it is
+neither inserted nor failed, and the rest of the batch is unaffected. This needs a unique
+constraint covering your idempotency key (for example a source-file-name or content-hash
+column filled through a `const` or XPath mapping); xpro-oss does not create one. Only the
+database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
+`ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
+commit is still never retried.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a

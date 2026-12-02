@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql/driver"
+	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -34,4 +35,11 @@ func postgresDSN(t config.TargetConfig) string {
 		RawQuery: url.Values{"sslmode": {firstNonEmpty(t.SSLMode, "require")}}.Encode(),
 	}
 	return u.String()
+}
+
+// postgresIsDuplicate reports a unique-constraint violation by its SQLSTATE
+// (23505), never by message text.
+func postgresIsDuplicate(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505"
 }

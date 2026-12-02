@@ -47,10 +47,14 @@ type Pipeline struct {
 }
 
 // Result summarizes one pipeline run. Every file is accounted for:
-// Inserted + Failed == Files unless the run was interrupted (see Run).
+// Inserted + Duplicates + Failed == Files unless the run was interrupted (see
+// Run). Duplicates is always 0 unless target.skipDuplicates is set.
 type Result struct {
 	Files    int `json:"files"`
 	Inserted int `json:"inserted"`
+	// Duplicates counts files whose row was rejected by a unique constraint
+	// and skipped on purpose (target.skipDuplicates): already loaded, not failed.
+	Duplicates int `json:"duplicates,omitempty"`
 	// Failed counts files that were not inserted: unreadable, unparseable,
 	// rejected by the database, or never started because the run was cancelled.
 	Failed  int      `json:"failed"`
@@ -146,6 +150,7 @@ dispatch:
 			mu.Lock()
 			res.Inserted += br.Success
 			res.Failed += br.Failed
+			res.Duplicates += br.Duplicates
 			for _, e := range br.Errors {
 				res.addError(maxErrors, e.Error())
 			}
@@ -222,6 +227,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 	}
 	out.Success += result.Success
 	out.Failed += result.Failed
+	out.Duplicates += result.Duplicates
 	out.Errors = append(out.Errors, result.Errors...)
 	return out
 }
