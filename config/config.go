@@ -102,10 +102,15 @@ type TargetConfig struct {
 // pointer so that an explicitly empty value (`const: ""`, or `${VAR}` that
 // expands to nothing) stores an empty string rather than the raw file. Const
 // takes precedence if both are set.
+//
+// Required makes a file fail when its XPath matches nothing, instead of
+// silently storing an empty string. An element that is present but empty
+// counts as a match. It needs an XPath and cannot be combined with Const.
 type MappingField struct {
-	Column string  `yaml:"column"`
-	XPath  string  `yaml:"xpath"`
-	Const  *string `yaml:"const"`
+	Column   string  `yaml:"column"`
+	XPath    string  `yaml:"xpath"`
+	Const    *string `yaml:"const"`
+	Required bool    `yaml:"required"`
 }
 
 // Load reads config.yaml (path defaults to "config.yaml"), rejects unknown
