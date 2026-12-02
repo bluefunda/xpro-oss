@@ -31,6 +31,9 @@ config.btp-test.yaml
 manifest.btp-test.yml
 secrets.json
 
+# Local working notes (never commit)
+xpro-oss-suggestions/
+
 # Editor / OS
 .idea/
 .vscode/
