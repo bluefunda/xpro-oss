@@ -92,7 +92,13 @@ func run(ctx context.Context) error {
 
 	runCtx, cancelRuns := context.WithCancel(context.Background())
 	defer cancelRuns()
-	h := handler.New(runCtx, handler.Options{BatchSize: cfg.Target.BatchSize, Workers: cfg.Workers}, mapping, target, newSource)
+	h := handler.New(runCtx, handler.Options{
+		BatchSize: cfg.Target.BatchSize,
+		Workers:   cfg.Workers,
+		Include:   cfg.Source.Include,
+		Exclude:   cfg.Source.Exclude,
+		MinAge:    cfg.Source.MinAge,
+	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 

@@ -98,6 +98,9 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # include: ["*.xml"]      # path.Match globs on the file name; empty = every top-level file
+  # exclude: ["*.part", "tmp_*"]   # exclude wins over include
+  # minAge: 30s             # skip files modified more recently than this (still uploading)
 
   sftp:
     host: ""                # direct connection — no BTP required
@@ -141,6 +144,13 @@ string and logs a warning. Unknown keys are rejected (a typo such as `xpth:` is 
 error, not a silent change of behavior). A mapping with `const:` always stores
 that value — even an empty one — while a mapping with neither `xpath` nor `const`
 stores the raw file.
+
+`source.include` / `source.exclude` select files by name (standard `path.Match`
+globs, top level only), and `source.minAge` skips files modified within that window so
+a file still being uploaded is not read half-written; skipped files are reported as
+`skipped` in the run result and picked up by a later run. `limit` applies after
+filtering. For SFTP, `minAge` compares the server's modification time with this host's
+clock, so keep the two roughly in sync.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a
