@@ -390,6 +390,8 @@ func TestPipeline_RequiredFieldFailsOnlyThatFile(t *testing.T) {
 	}
 	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "missing.xml") || !strings.Contains(res.Errors[0], "required path") {
 		t.Errorf("errors = %v, want missing.xml required-path error", res.Errors)
+	}
+}
 
 // failN returns a scriptedTarget whose first n InsertBatch calls fail the
 // whole batch with a transient error and whose next call succeeds.
