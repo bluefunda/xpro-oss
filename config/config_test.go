@@ -151,3 +151,40 @@ func TestRepoConfigsLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_FileLifecycle(t *testing.T) {
+	cfg, err := Load(writeConfig(t, `source:
+  onSuccess: {action: move, dir: archive/done}
+  onFailure: {action: delete}
+  claimDir: claimed
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Source
+	if s.OnSuccess != (FileAction{Action: "move", Dir: "archive/done"}) || s.OnFailure.Action != "delete" || s.ClaimDir != "claimed" {
+		t.Errorf("source = %+v", s)
+	}
+	// Defaults: nothing configured, nothing happens.
+	cfg, err = Load(writeConfig(t, "workers: 2\n"))
+	if err != nil || cfg.Source.OnSuccess != (FileAction{}) || cfg.Source.ClaimDir != "" {
+		t.Errorf("defaults = %+v (%v)", cfg.Source, err)
+	}
+
+	bad := map[string]string{
+		"unknown action":      "source:\n  onSuccess: {action: archive}\n",
+		"move without dir":    "source:\n  onSuccess: {action: move}\n",
+		"absolute dir":        "source:\n  onFailure: {action: move, dir: /tmp/x}\n",
+		"dir escapes source":  "source:\n  onSuccess: {action: move, dir: ../out}\n",
+		"dot dir":             "source:\n  onSuccess: {action: move, dir: .}\n",
+		"claimDir escapes":    "source:\n  claimDir: ../c\n  onSuccess: {action: delete}\n",
+		"claimDir no success": "source:\n  claimDir: claimed\n",
+		"claimDir none":       "source:\n  claimDir: claimed\n  onSuccess: {action: none}\n",
+		"typo in action key":  "source:\n  onSuccess: {actoin: move, dir: a}\n",
+	}
+	for name, body := range bad {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

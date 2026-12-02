@@ -113,6 +113,7 @@ environment, so keep secrets out of the file.
 source:
   type: local
   path: "/data/in"            # or type: sftp (see README)
+  # onSuccess: {action: move, dir: archive}   # so a rerun doesn't re-insert (see "File lifecycle" in the README)
 target:
   db: postgres                # postgres | oracle | hana
   table: "public.records"

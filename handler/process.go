@@ -119,6 +119,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		Workers:    h.opts.Workers,
 		Limit:      limit,
 		RetryDelay: time.Second,
+		OnSuccess:  h.opts.OnSuccess,
+		OnFailure:  h.opts.OnFailure,
+		ClaimDir:   h.opts.ClaimDir,
 	}
 	return p.Run(ctx)
 }

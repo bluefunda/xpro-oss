@@ -104,6 +104,11 @@ support, optional script splitting) plus a `driver.Connector` built in
 - `POST /process` is single-flight (409 on overlap) and runs under the handler's
   base context (cancelled on SIGTERM), never under the request's. Keep it that
   way: overlapping runs insert every file twice.
+- File lifecycle (`source.onSuccess` / `onFailure` / `claimDir`): actions run only
+  after a confirmed commit and never after `db.ErrCommitUncertain`; a failed action
+  is counted (`ActionErrors`), never a file failure. The source stays read-only to
+  the pipeline except through the optional `process.FileOps` (`source.Dir`,
+  `source.SFTP`); a lost claim (`fs.ErrNotExist`) is not part of `Files`.
 - Every file is accounted for in `process.Result` (`Inserted + Failed == Files`);
   never drop a read/parse failure on the floor. `Result.Errors` is capped.
 - `config` stays plain data; env expansion happens after YAML parsing, unknown

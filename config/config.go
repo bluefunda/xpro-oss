@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"reflect"
@@ -34,6 +35,32 @@ type SourceConfig struct {
 	Type string     `yaml:"type"`
 	Path string     `yaml:"path"`
 	SFTP SFTPConfig `yaml:"sftp"`
+
+	// OnSuccess / OnFailure say what happens to each file once its outcome is
+	// known: nothing (default), move into a directory, or delete. OnSuccess is
+	// applied only after the batch commit is confirmed; a file whose commit
+	// outcome is unknown is left untouched. OnFailure applies to files that
+	// could not be read, parsed or inserted.
+	OnSuccess FileAction `yaml:"onSuccess"`
+	OnFailure FileAction `yaml:"onFailure"`
+
+	// ClaimDir, when set, makes each file be renamed into this directory
+	// before it is read. The rename is atomic, so two instances (or two
+	// overlapping runs) can never process the same file: whoever loses the
+	// rename skips it. Files stay in ClaimDir until OnSuccess / OnFailure
+	// moves them on, so a file left there was interrupted or has an unknown
+	// commit outcome and needs a look. Requires onSuccess.
+	ClaimDir string `yaml:"claimDir"`
+}
+
+// FileAction is what to do with a file after processing it.
+type FileAction struct {
+	// Action is "none" (default), "move" or "delete".
+	Action string `yaml:"action"`
+	// Dir is the destination directory for "move", relative to the source
+	// path (e.g. "archive"); it is created if missing, and a file is never
+	// overwritten.
+	Dir string `yaml:"dir"`
 }
 
 // SFTPConfig configures the SFTP source, either directly or via BTP.
@@ -130,6 +157,10 @@ func Load(path string) (*AppConfig, error) {
 	}
 	expandStrings(reflect.ValueOf(&cfg).Elem())
 
+	if err := cfg.Source.validateLifecycle(); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+
 	if cfg.Source.Type == "" {
 		cfg.Source.Type = "local"
 	}
@@ -140,6 +171,42 @@ func Load(path string) (*AppConfig, error) {
 		cfg.Workers = 8
 	}
 	return &cfg, nil
+}
+
+// validateLifecycle checks the onSuccess / onFailure / claimDir settings, so a
+// typo fails startup instead of every run.
+func (s SourceConfig) validateLifecycle() error {
+	for field, a := range map[string]FileAction{"source.onSuccess": s.OnSuccess, "source.onFailure": s.OnFailure} {
+		switch a.Action {
+		case "", "none", "delete":
+		case "move":
+			if err := validRelDir(a.Dir); err != nil {
+				return fmt.Errorf("%s.dir: %w", field, err)
+			}
+		default:
+			return fmt.Errorf("%s.action %q: want none, move or delete", field, a.Action)
+		}
+	}
+	if s.ClaimDir != "" {
+		if err := validRelDir(s.ClaimDir); err != nil {
+			return fmt.Errorf("source.claimDir: %w", err)
+		}
+		if a := s.OnSuccess.Action; a == "" || a == "none" {
+			return errors.New("source.claimDir needs source.onSuccess (move or delete), or processed files would pile up in it")
+		}
+	}
+	return nil
+}
+
+// validRelDir requires a clean directory path relative to the source root.
+func validRelDir(dir string) error {
+	if dir == "" || dir == "." {
+		return errors.New("a directory is required")
+	}
+	if !fs.ValidPath(dir) {
+		return fmt.Errorf("%q must be a relative path inside the source (no leading slash, no \"..\")", dir)
+	}
+	return nil
 }
 
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)

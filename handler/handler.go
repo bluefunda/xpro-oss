@@ -29,6 +29,11 @@ type Options struct {
 	BatchSize  int           // 0 = the target's default
 	Workers    int           // 0 = pipeline default
 	RunTimeout time.Duration // 0 = 30 minutes
+
+	// File lifecycle; see process.Pipeline. The zero value leaves files alone.
+	OnSuccess process.Action
+	OnFailure process.Action
+	ClaimDir  string
 }
 
 // Handlers holds the dependencies every HTTP handler needs.
