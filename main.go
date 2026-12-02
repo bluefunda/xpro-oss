@@ -100,6 +100,9 @@ func run(ctx context.Context) error {
 		RetryMaxDelay:    cfg.Target.Retry.MaxDelay,
 		RetryJitter:      cfg.Target.Retry.Jitter,
 		StatementTimeout: cfg.Target.StatementTimeout,
+		Include:          cfg.Source.Include,
+		Exclude:          cfg.Source.Exclude,
+		MinAge:           cfg.Source.MinAge,
 	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)

@@ -98,6 +98,9 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # include: ["*.xml"]      # path.Match globs on the file name; empty = every top-level file
+  # exclude: ["*.part", "tmp_*"]   # exclude wins over include
+  # minAge: 30s             # skip files modified more recently than this (still uploading)
 
   sftp:
     host: ""                # direct connection — no BTP required
@@ -161,6 +164,13 @@ A batch is retried only when its whole transaction failed with a transient error
 errors and uncertain commits are never retried, whatever `target.retry` says. A batch
 that exceeds `target.statementTimeout` is failed, not retried, because the outcome of
 a timed-out commit is unknown.
+
+`source.include` / `source.exclude` select files by name (standard `path.Match`
+globs, top level only), and `source.minAge` skips files modified within that window so
+a file still being uploaded is not read half-written; skipped files are reported as
+`skipped` in the run result and picked up by a later run. `limit` applies after
+filtering. For SFTP, `minAge` compares the server's modification time with this host's
+clock, so keep the two roughly in sync.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a
