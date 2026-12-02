@@ -532,3 +532,19 @@ func TestPipeline_StatementTimeout(t *testing.T) {
 		t.Errorf("errors = %v, want the deadline error", res.Errors)
 	}
 }
+
+// With skipDuplicates a rerun reports duplicates, not failures, and every file
+// is still accounted for.
+func TestPipeline_DuplicatesAreAccountedFor(t *testing.T) {
+	tg := &scriptedTarget{results: []db.BatchResult{{Success: 1, Duplicates: 2}}, errs: []error{nil}}
+	res, err := (&Pipeline{Source: newFakeSource(3), Mapping: compileMapping(t), Target: tg}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 3 || res.Inserted != 1 || res.Duplicates != 2 || res.Failed != 0 {
+		t.Fatalf("res = %+v, want 1 inserted / 2 duplicates / 0 failed", res)
+	}
+	if res.Inserted+res.Duplicates+res.Failed != res.Files {
+		t.Errorf("Inserted+Duplicates+Failed = %d, want Files = %d", res.Inserted+res.Duplicates+res.Failed, res.Files)
+	}
+}

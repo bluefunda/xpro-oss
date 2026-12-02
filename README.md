@@ -86,7 +86,7 @@ All three paths are covered by unit tests against a fake `database/sql` driver, 
 were also run end to end against live PostgreSQL 16, Oracle Database Free 23ai and
 SAP HANA express 2.00.088 (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the
 [Compose examples](examples)); live databases are not part of CI. Every file is accounted
-for: `inserted + failed == files`. Unreadable or unparseable files and batch-level
+for: `inserted + duplicates + failed == files` (`duplicates` is 0 unless `target.skipDuplicates` is set). Unreadable or unparseable files and batch-level
 failures (for example a refused connection) are counted in `failed` and listed in
 `Result.Errors` (capped at 100 entries; `errorsOmitted` counts the rest).
 
@@ -132,6 +132,7 @@ target:
   #   delay: 1s              # pause before the first retry, doubling each time
   #   maxDelay: 0s           # cap on the pause (0 = no cap)
   #   jitter: false          # randomize each pause in [0, delay]
+  # skipDuplicates: false    # count unique-constraint violations as duplicates, not failures (see below)
 
 workers: 8
 # maxBatchBytes: 33554432   # close a batch early past this many bytes of input (0 = by batchSize only)
@@ -179,6 +180,16 @@ Memory use is roughly `workers × batch size × file size` (see
 failed, with a clear error, instead of loading it, and `maxBatchBytes` closes a batch early
 once its files' sizes add up past that many bytes (a single larger file gets its own batch).
 Both default to 0 (unlimited).
+
+By default, re-running files that are already loaded fails their rows on your unique
+constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
+constraint as a **duplicate** instead (reported as `duplicates` in the run result): it is
+neither inserted nor failed, and the rest of the batch is unaffected. This needs a unique
+constraint covering your idempotency key (for example a source-file-name or content-hash
+column filled through a `const` or XPath mapping); xpro-oss does not create one. Only the
+database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
+`ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
+commit is still never retried.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a

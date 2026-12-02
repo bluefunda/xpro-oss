@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -122,4 +123,15 @@ func splitStatements(script string) ([]string, error) {
 		return nil, fmt.Errorf("hana: parse script: %w", err)
 	}
 	return out, nil
+}
+
+// hanaDuplicateCode is the HANA server error code for a violated unique
+// constraint (301).
+const hanaDuplicateCode = 301
+
+// hanaIsDuplicate reports a unique-constraint violation by its server error
+// code, never by message text.
+func hanaIsDuplicate(err error) bool {
+	var dbErr hdb.DBError
+	return errors.As(err, &dbErr) && dbErr.Code() == hanaDuplicateCode
 }

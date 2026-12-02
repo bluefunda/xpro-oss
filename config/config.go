@@ -127,6 +127,13 @@ type TargetConfig struct {
 	// per-batch deadline, only the run timeout applies. A batch that times
 	// out is failed, never retried.
 	StatementTimeout time.Duration `yaml:"statementTimeout"`
+
+	// SkipDuplicates counts a row rejected by a unique constraint as a
+	// duplicate instead of a failure, so re-running the same files is safe and
+	// quiet. It needs a unique constraint covering the user's idempotency key
+	// (e.g. a source-file-name or content-hash column); xpro-oss does not
+	// create one.
+	SkipDuplicates bool `yaml:"skipDuplicates"`
 }
 
 // RetryConfig is the retry policy for whole-batch transient failures. Partial

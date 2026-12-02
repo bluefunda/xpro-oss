@@ -34,7 +34,8 @@ that runs as a non-root user (uid 65532) and contains:
   `?wait=true` to block until the run finishes and get its result in the response
   (a client that disconnects does not cancel the run). Runs stop after 30 minutes,
   and on SIGTERM (the partial result stays in `/status`).
-* **Every file is accounted for:** `inserted + failed == files`. Unreadable or
+* **Every file is accounted for:** `inserted + duplicates + failed == files` (`duplicates` is 0 unless
+  `target.skipDuplicates` is set; see the README). Unreadable or
   unparseable files and failed batches appear in `errors` (first 100; `errorsOmitted`
   counts the rest).
 * **SFTP host keys are not verified unless you set `source.sftp.knownHosts`** to an

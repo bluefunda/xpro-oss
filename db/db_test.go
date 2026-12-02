@@ -13,6 +13,8 @@ import (
 
 	"github.com/bluefunda/btp-go/connectivity"
 	"github.com/bluefunda/btp-go/destination"
+	"github.com/lib/pq"
+	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/bluefunda/xpro-oss/config"
 	"github.com/bluefunda/xpro-oss/model"
@@ -82,6 +84,97 @@ func TestQualifyTable(t *testing.T) {
 func newInserter(t *testing.T, f *fakeDB, d Dialect) *Inserter {
 	t.Helper()
 	return New(f.open(t), config.TargetConfig{Table: "t"}, d)
+}
+
+// hdbError is a stand-in for go-hdb's server error: any type implementing
+// the driver's DBError interface is matched by its Code.
+type hdbError struct{ code int }
+
+func (e hdbError) Error() string   { return fmt.Sprintf("SQL error %d", e.code) }
+func (e hdbError) StmtNo() int     { return 0 }
+func (e hdbError) Code() int       { return e.code }
+func (e hdbError) Position() int   { return 0 }
+func (e hdbError) Level() int      { return 1 }
+func (e hdbError) Text() string    { return "text" }
+func (e hdbError) IsWarning() bool { return false }
+func (e hdbError) IsError() bool   { return true }
+func (e hdbError) IsFatal() bool   { return false }
+
+func TestIsDuplicate_ByTypedCode(t *testing.T) {
+	tests := []struct {
+		name string
+		fn   func(error) bool
+		dup  error
+		not  error
+	}{
+		{"postgres", postgresIsDuplicate, &pq.Error{Code: "23505"}, &pq.Error{Code: "23502"}},
+		{"oracle", oracleIsDuplicate, network.NewOracleError(1), network.NewOracleError(942)},
+		{"hana", hanaIsDuplicate, hdbError{code: 301}, hdbError{code: 259}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.fn(tc.dup) || !tc.fn(fmt.Errorf("wrapped: %w", tc.dup)) {
+				t.Error("duplicate-key error not recognised (directly or wrapped)")
+			}
+			if tc.fn(tc.not) || tc.fn(errors.New("duplicate key value violates unique constraint")) || tc.fn(nil) {
+				t.Error("non-duplicate error recognised; matching must be by typed code, not message text")
+			}
+		})
+	}
+}
+
+func dupInserter(t *testing.T, f *fakeDB, d Dialect, skip bool) *Inserter {
+	t.Helper()
+	return New(f.open(t), config.TargetConfig{Table: "t", SkipDuplicates: skip}, d)
+}
+
+func TestInsertBatch_SkipDuplicates(t *testing.T) {
+	dups := map[string]error{
+		"postgres": &pq.Error{Code: "23505"},
+		"oracle":   network.NewOracleError(1),
+		"hana":     hdbError{code: 301},
+	}
+	for _, d := range []Dialect{Postgres, Oracle, HANA} {
+		t.Run(d.Name, func(t *testing.T) {
+			recs := []model.Record{rec("one.xml", "1"), rec("dup.xml", "dup"), rec("three.xml", "3")}
+
+			// On: the duplicate is counted, not failed, and the rest still insert.
+			f := &fakeDB{badValue: "dup", badErr: dups[d.Name]}
+			res, err := dupInserter(t, f, d, true).InsertBatch(context.Background(), recs)
+			if err != nil || res.Success != 2 || res.Duplicates != 1 || res.Failed != 0 || len(res.Errors) != 0 {
+				t.Fatalf("skip on: res = %+v, err = %v, want 2 ok / 1 duplicate / 0 failed", res, err)
+			}
+			if d.Savepoints && !strings.Contains(strings.Join(f.lines(), "\n"), "ROLLBACK TO SAVEPOINT sp_1") {
+				t.Error("a duplicate must still be rolled back to its savepoint so the transaction stays usable")
+			}
+
+			// Off (default): the same error is a failed row, as before.
+			f = &fakeDB{badValue: "dup", badErr: dups[d.Name]}
+			res, err = dupInserter(t, f, d, false).InsertBatch(context.Background(), recs)
+			if err != nil || res.Success != 2 || res.Duplicates != 0 || res.Failed != 1 || len(res.Errors) != 1 {
+				t.Fatalf("skip off: res = %+v, err = %v, want 2 ok / 0 duplicates / 1 failed", res, err)
+			}
+		})
+	}
+}
+
+// Only a duplicate-key error is skipped: any other row error still fails.
+func TestInsertBatch_SkipDuplicatesKeepsOtherErrorsFailing(t *testing.T) {
+	f := &fakeDB{badValue: "bad", badErr: &pq.Error{Code: "23502"}} // not-null violation
+	recs := []model.Record{rec("one.xml", "1"), rec("bad.xml", "bad")}
+	res, err := dupInserter(t, f, Postgres, true).InsertBatch(context.Background(), recs)
+	if err != nil || res.Success != 1 || res.Failed != 1 || res.Duplicates != 0 {
+		t.Fatalf("res = %+v, err = %v, want 1 ok / 1 failed / 0 duplicates", res, err)
+	}
+}
+
+// Uncertain commits are still never retried, with or without skipDuplicates.
+func TestInsertBatch_SkipDuplicatesStillReportsUncertainCommit(t *testing.T) {
+	f := &fakeDB{failCommit: true}
+	_, err := dupInserter(t, f, Postgres, true).InsertBatch(context.Background(), []model.Record{rec("one.xml", "1")})
+	if !errors.Is(err, ErrCommitUncertain) || Retryable(err) {
+		t.Fatalf("err = %v, want a non-retryable ErrCommitUncertain", err)
+	}
 }
 
 func TestInsertBatch_Empty(t *testing.T) {

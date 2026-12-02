@@ -220,3 +220,14 @@ func TestLoad_SizeCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_SkipDuplicates(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "target:\n  skipDuplicates: true\n"))
+	if err != nil || !cfg.Target.SkipDuplicates {
+		t.Fatalf("skipDuplicates = %v, err = %v", cfg.Target.SkipDuplicates, err)
+	}
+	cfg, err = Load(writeConfig(t, "target:\n  db: postgres\n"))
+	if err != nil || cfg.Target.SkipDuplicates {
+		t.Errorf("default skipDuplicates = %v (%v), want false", cfg.Target.SkipDuplicates, err)
+	}
+}
