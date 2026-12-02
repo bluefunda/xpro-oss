@@ -6,16 +6,14 @@ import (
 	"github.com/bluefunda/xpro-oss/config"
 )
 
-// billingEnvelopeFixture mirrors the shape of the SAP ABAP billing XML
-// envelope (asx:abap → asx:values → GS_DOC_HEADER → BILL_DATA / SNAP_DATA /
-// EVENT_DATA) that xpro-oss's sibling SAP billing ingestion daemons consume
-// in production. Field names match that real-world shape; all values are
-// synthetic and carry no customer-identifying information.
+// billingEnvelopeFixture is a synthetic example of an SAP ABAP-XML envelope
+// (asx:abap → asx:values → GS_DOC_HEADER → BILL_DATA / SNAP_DATA /
+// EVENT_DATA). All values are made up.
 //
 // This fixture exists to prove a concrete claim: a config-driven mapping —
 // with zero SAP-specific code anywhere in xpro-oss — can correctly extract
-// every field that a hand-written, schema-specific parser (like a
-// vendor-specific billing parser) would extract from the same input.
+// every field that a hand-written, schema-specific parser would extract
+// from the same input.
 const billingEnvelopeFixture = `<asx:abap xmlns:asx="http://www.sap.com/abapxml">
   <asx:values>
     <GS_DOC_HEADER>
