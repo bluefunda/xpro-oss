@@ -44,6 +44,14 @@ type Pipeline struct {
 	MaxErrors  int           // 0 = 100; cap on Result.Errors entries kept
 	RetryDelay time.Duration // pause before the single transient-failure retry; 0 = none
 	Logger     *slog.Logger  // nil = slog.Default()
+
+	// Memory bounds. A file larger than MaxFileSize fails before it is read;
+	// 0 = no limit. MaxBatchBytes closes a batch early once the listed file
+	// sizes add up past it (a larger single file still gets its own batch);
+	// 0 = batches are bounded by BatchSize only. Peak memory scales with
+	// Workers x batch size x file size, so these cap the file-size term.
+	MaxFileSize   int64
+	MaxBatchBytes int64
 }
 
 // Result summarizes one pipeline run. Every file is accounted for:
@@ -98,6 +106,8 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	if p.Limit > 0 && len(names) > p.Limit {
 		names = names[:p.Limit]
 	}
+	sizes := p.fileSizes(entries)
+	names, oversized := p.splitOversized(names, sizes)
 
 	batchSize := p.BatchSize
 	if batchSize <= 0 {
@@ -107,14 +117,18 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	if workers <= 0 {
 		workers = 8
 	}
-	batches := splitInGroups(names, batchSize)
+	batches := splitBatches(names, batchSize, sizes, p.MaxBatchBytes)
 
-	log.Info("pipeline run starting", "files", len(names), "batches", len(batches), "batchSize", batchSize, "workers", workers)
+	log.Info("pipeline run starting", "files", len(names)+len(oversized), "batches", len(batches), "batchSize", batchSize, "workers", workers)
 
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	res := Result{Files: len(names), Batches: len(batches)}
+	res := Result{Files: len(names) + len(oversized), Failed: len(oversized), Batches: len(batches)}
+	for _, e := range oversized {
+		log.Error("file too large", "err", e)
+		res.addError(maxErrors, e.Error())
+	}
 
 	skipped := 0
 dispatch:
@@ -180,7 +194,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 	var out db.BatchResult
 	records := make([]model.Record, 0, len(names))
 	for _, name := range names {
-		raw, err := fs.ReadFile(p.Source, name)
+		raw, err := p.readFile(name)
 		if err != nil {
 			log.Error("read", "batch", idx, "file", name, "err", err)
 			out.Failed++

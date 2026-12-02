@@ -119,6 +119,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		Workers:    h.opts.Workers,
 		Limit:      limit,
 		RetryDelay: time.Second,
+
+		MaxFileSize:   h.opts.MaxFileSize,
+		MaxBatchBytes: h.opts.MaxBatchBytes,
 	}
 	return p.Run(ctx)
 }

@@ -98,6 +98,7 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # maxFileSize: 10485760   # bytes; a larger file fails before it is read (0 = no limit)
 
   sftp:
     host: ""                # direct connection — no BTP required
@@ -124,6 +125,7 @@ target:
   sslmode: "disable"
 
 workers: 8
+# maxBatchBytes: 33554432   # close a batch early past this many bytes of input (0 = by batchSize only)
 
 mapping:
   - column: account_number
@@ -141,6 +143,12 @@ string and logs a warning. Unknown keys are rejected (a typo such as `xpth:` is 
 error, not a silent change of behavior). A mapping with `const:` always stores
 that value — even an empty one — while a mapping with neither `xpath` nor `const`
 stores the raw file.
+
+Memory use is roughly `workers × batch size × file size` (see
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)). `source.maxFileSize` counts a larger file as
+failed, with a clear error, instead of loading it, and `maxBatchBytes` closes a batch early
+once its files' sizes add up past that many bytes (a single larger file gets its own batch).
+Both default to 0 (unlimited).
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a
