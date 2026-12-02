@@ -103,6 +103,8 @@ func run(ctx context.Context) error {
 		Include:          cfg.Source.Include,
 		Exclude:          cfg.Source.Exclude,
 		MinAge:           cfg.Source.MinAge,
+		MaxFileSize:      cfg.Source.MaxFileSize,
+		MaxBatchBytes:    cfg.MaxBatchBytes,
 	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)

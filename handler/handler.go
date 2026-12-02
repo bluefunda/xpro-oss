@@ -46,6 +46,10 @@ type Options struct {
 	Include []string
 	Exclude []string
 	MinAge  time.Duration
+
+	// Memory bounds; see process.Pipeline. 0 = unlimited.
+	MaxFileSize   int64
+	MaxBatchBytes int64
 }
 
 // Handlers holds the dependencies every HTTP handler needs.

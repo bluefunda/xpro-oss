@@ -130,6 +130,8 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		Include:          h.opts.Include,
 		Exclude:          h.opts.Exclude,
 		MinAge:           h.opts.MinAge,
+		MaxFileSize:      h.opts.MaxFileSize,
+		MaxBatchBytes:    h.opts.MaxBatchBytes,
 	}
 	return p.Run(ctx)
 }

@@ -28,6 +28,12 @@ type AppConfig struct {
 
 	// Workers bounds how many batches process concurrently. Defaults to 8.
 	Workers int `yaml:"workers"`
+
+	// MaxBatchBytes closes a batch early once its files' listed sizes add up
+	// past this many bytes (0 = batches are bounded by batchSize only). Peak
+	// memory is roughly workers x batch size x file size; this bounds it when
+	// file sizes vary.
+	MaxBatchBytes int64 `yaml:"maxBatchBytes"`
 }
 
 // SourceConfig describes where XML files are read from.
@@ -48,6 +54,11 @@ type SourceConfig struct {
 	// picked up by a later run. 0 = no age check. For SFTP the server's
 	// modification time is compared with this host's clock.
 	MinAge time.Duration `yaml:"minAge"`
+
+	// MaxFileSize is the largest file, in bytes, that will be read (0 = no
+	// limit). A larger file is counted as failed with a clear error instead
+	// of being loaded into memory.
+	MaxFileSize int64 `yaml:"maxFileSize"`
 }
 
 // SFTPConfig configures the SFTP source, either directly or via BTP.
@@ -193,6 +204,9 @@ func Load(path string) (*AppConfig, error) {
 	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 8
+	}
+	if cfg.Source.MaxFileSize < 0 || cfg.MaxBatchBytes < 0 {
+		return nil, fmt.Errorf("parse %s: maxFileSize and maxBatchBytes must not be negative", path)
 	}
 	return &cfg, nil
 }

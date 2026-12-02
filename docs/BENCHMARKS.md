@@ -70,7 +70,8 @@ failed or missing rows.
 * **Batch size:** at low worker counts bigger batches are slightly faster; at
   16+ workers the gap narrows (≤ ~15%). Memory is the cost: peak heap grows with
   workers × batch size × file size (e.g. small files, 16 workers: 118 MB at
-  batch 50 vs 696 MB at batch 500).
+  batch 50 vs 696 MB at batch 500). `source.maxFileSize` and `maxBatchBytes` cap the
+  file-size term when inputs vary.
 * **Practical setting:** `workers: 16–32`, `batchSize: 100`. At 32 workers it reaches
   ~90% of the best throughput measured (16 workers: ~80–85%) with under 1 GB of heap.
 * **HANA connections:** xpro-oss does not cap its pool, so it opens about one
