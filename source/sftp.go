@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"path"
 	"time"
 
 	"github.com/bluefunda/btp-go/connectivity"
@@ -160,3 +161,56 @@ func (s *SFTP) ReadDir(name string) ([]fs.DirEntry, error) {
 	}
 	return entries, nil
 }
+
+// Move renames the file name (relative to the configured Path) into directory
+// dir, creating dir if needed and keeping the base name. It refuses to
+// overwrite, and a missing source reports an error matching fs.ErrNotExist.
+func (s *SFTP) Move(name, dir string) error {
+	if s.client == nil {
+		return errors.New("sftp: source not connected")
+	}
+	if name == "." || dir == "." {
+		return &fs.PathError{Op: "move", Path: name, Err: fs.ErrInvalid}
+	}
+	src, err := s.resolve(name)
+	if err != nil {
+		return err
+	}
+	dstDir, err := s.resolve(dir)
+	if err != nil {
+		return err
+	}
+	dst := dstDir + "/" + pathBase(name)
+	if _, err := s.client.Lstat(src); err != nil {
+		return err
+	}
+	if err := s.client.MkdirAll(dstDir); err != nil {
+		return err
+	}
+	if _, err := s.client.Lstat(dst); err == nil {
+		// If the source vanished meanwhile, another instance just moved it
+		// there: that is a lost race (fs.ErrNotExist), not a name clash.
+		if _, serr := s.client.Lstat(src); serr != nil {
+			return serr
+		}
+		return fmt.Errorf("move %s: destination %s/%s already exists", name, dir, pathBase(name))
+	}
+	return s.client.Rename(src, dst)
+}
+
+// Remove deletes the file name (relative to the configured Path).
+func (s *SFTP) Remove(name string) error {
+	if s.client == nil {
+		return errors.New("sftp: source not connected")
+	}
+	if name == "." {
+		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrInvalid}
+	}
+	p, err := s.resolve(name)
+	if err != nil {
+		return err
+	}
+	return s.client.Remove(p)
+}
+
+func pathBase(name string) string { return path.Base(name) }

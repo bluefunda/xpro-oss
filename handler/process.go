@@ -127,6 +127,14 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		RetryMaxDelay:    h.opts.RetryMaxDelay,
 		RetryJitter:      h.opts.RetryJitter,
 		StatementTimeout: h.opts.StatementTimeout,
+		Include:          h.opts.Include,
+		Exclude:          h.opts.Exclude,
+		MinAge:           h.opts.MinAge,
+		MaxFileSize:      h.opts.MaxFileSize,
+		MaxBatchBytes:    h.opts.MaxBatchBytes,
+		OnSuccess:        h.opts.OnSuccess,
+		OnFailure:        h.opts.OnFailure,
+		ClaimDir:         h.opts.ClaimDir,
 	}
 	return p.Run(ctx)
 }

@@ -86,7 +86,7 @@ All three paths are covered by unit tests against a fake `database/sql` driver, 
 were also run end to end against live PostgreSQL 16, Oracle Database Free 23ai and
 SAP HANA express 2.00.088 (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the
 [Compose examples](examples)); live databases are not part of CI. Every file is accounted
-for: `inserted + failed == files`. Unreadable or unparseable files and batch-level
+for: `inserted + duplicates + failed == files` (`duplicates` is 0 unless `target.skipDuplicates` is set). Unreadable or unparseable files and batch-level
 failures (for example a refused connection) are counted in `failed` and listed in
 `Result.Errors` (capped at 100 entries; `errorsOmitted` counts the rest).
 
@@ -98,6 +98,14 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # include: ["*.xml"]      # path.Match globs on the file name; empty = every top-level file
+  # exclude: ["*.part", "tmp_*"]   # exclude wins over include
+  # minAge: 30s             # skip files modified more recently than this (still uploading)
+  # maxFileSize: 10485760   # bytes; a larger file fails before it is read (0 = no limit)
+  # File lifecycle (all off by default). Directories are relative to the source path.
+  # onSuccess: {action: move, dir: archive}   # action: none | move | delete; applied after the commit is confirmed
+  # onFailure: {action: move, dir: error}     # unreadable, unparseable or rejected files
+  # claimDir: claimed                         # rename each file here before reading (needs onSuccess)
 
   sftp:
     host: ""                # direct connection — no BTP required
@@ -128,8 +136,10 @@ target:
   #   delay: 1s              # pause before the first retry, doubling each time
   #   maxDelay: 0s           # cap on the pause (0 = no cap)
   #   jitter: false          # randomize each pause in [0, delay]
+  # skipDuplicates: false    # count unique-constraint violations as duplicates, not failures (see below)
 
 workers: 8
+# maxBatchBytes: 33554432   # close a batch early past this many bytes of input (0 = by batchSize only)
 
 mapping:
   - column: account_number
@@ -161,6 +171,49 @@ A batch is retried only when its whole transaction failed with a transient error
 errors and uncertain commits are never retried, whatever `target.retry` says. A batch
 that exceeds `target.statementTimeout` is failed, not retried, because the outcome of
 a timed-out commit is unknown.
+
+`source.include` / `source.exclude` select files by name (standard `path.Match`
+globs, top level only), and `source.minAge` skips files modified within that window so
+a file still being uploaded is not read half-written; skipped files are reported as
+`skipped` in the run result and picked up by a later run. `limit` applies after
+filtering. For SFTP, `minAge` compares the server's modification time with this host's
+clock, so keep the two roughly in sync.
+
+Memory use is roughly `workers × batch size × file size` (see
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)). `source.maxFileSize` counts a larger file as
+failed, with a clear error, instead of loading it, and `maxBatchBytes` closes a batch early
+once its files' sizes add up past that many bytes (a single larger file gets its own batch).
+Both default to 0 (unlimited).
+
+By default, re-running files that are already loaded fails their rows on your unique
+constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
+constraint as a **duplicate** instead (reported as `duplicates` in the run result): it is
+neither inserted nor failed, and the rest of the batch is unaffected. This needs a unique
+constraint covering your idempotency key. The key must come from the XML content through
+an XPath mapping (for example a document or bill ID element); a mapping cannot read the
+file name, and a `const` is the same for every file. xpro-oss does not create the constraint. Only the
+database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
+`ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
+commit is still never retried.
+
+### File lifecycle and running more than once
+
+Without any of the settings above, xpro-oss reads every file on every run and never
+touches them, so a repeated `POST /process` (a client retry, an overlapping scheduler, a
+restart) inserts everything again. Set `source.onSuccess` to `move` the file into a
+directory (relative to the source path, created if missing, never overwriting) or `delete`
+it, and `source.onFailure` for files that could not be read, parsed or inserted. The action
+runs only **after the batch commit is confirmed**: a file whose commit outcome is unknown
+(`ErrCommitUncertain`) is left exactly where it is. A move or delete that fails is logged
+and counted as `actionErrors`; it never turns an inserted file into a failed one.
+
+`source.claimDir` makes each file be renamed into that directory before it is read. The
+rename is atomic, so two replicas (or two overlapping runs) can never process the same
+file: whoever loses it skips the file, which is then not counted in `files`. Files stay in
+`claimDir` until `onSuccess` / `onFailure` moves them on, so a file left there was
+interrupted, failed with `onFailure: none`, or has an unknown commit outcome, and needs a
+look. `claimDir` requires `onSuccess`. Works for local directories and SFTP; a source that
+cannot move files rejects these settings at run time.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a

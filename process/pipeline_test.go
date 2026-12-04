@@ -368,6 +368,31 @@ func TestPipeline_UsesInjectedLogger(t *testing.T) {
 	}
 }
 
+// TestPipeline_RequiredFieldFailsOnlyThatFile confirms a file missing a
+// Required mapping is counted failed with a clear reason, while the other
+// files in the same batch are still inserted.
+func TestPipeline_RequiredFieldFailsOnlyThatFile(t *testing.T) {
+	mapping, err := parser.Compile([]config.MappingField{{Column: "n", XPath: "/Root/Account/Number", Required: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := fstest.MapFS{
+		"good.xml":    &fstest.MapFile{Data: []byte("<Root><Account><Number>1</Number></Account></Root>")},
+		"missing.xml": &fstest.MapFile{Data: []byte("<Root><Account/></Root>")},
+	}
+	target := &fakeTarget{batchSize: 10}
+	res, err := (&Pipeline{Source: src, Mapping: mapping, Target: target}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 2 || res.Inserted != 1 || res.Failed != 1 || target.inserted != 1 {
+		t.Fatalf("res = %+v inserted=%d, want 1 inserted / 1 failed", res, target.inserted)
+	}
+	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "missing.xml") || !strings.Contains(res.Errors[0], "required path") {
+		t.Errorf("errors = %v, want missing.xml required-path error", res.Errors)
+	}
+}
+
 // failN returns a scriptedTarget whose first n InsertBatch calls fail the
 // whole batch with a transient error and whose next call succeeds.
 func failN(n, rows int) *scriptedTarget {
@@ -508,27 +533,18 @@ func TestPipeline_StatementTimeout(t *testing.T) {
 	}
 }
 
-// TestPipeline_RequiredFieldFailsOnlyThatFile confirms a file missing a
-// Required mapping is counted failed with a clear reason, while the other
-// files in the same batch are still inserted.
-func TestPipeline_RequiredFieldFailsOnlyThatFile(t *testing.T) {
-	mapping, err := parser.Compile([]config.MappingField{{Column: "n", XPath: "/Root/Account/Number", Required: true}})
+// With skipDuplicates a rerun reports duplicates, not failures, and every file
+// is still accounted for.
+func TestPipeline_DuplicatesAreAccountedFor(t *testing.T) {
+	tg := &scriptedTarget{results: []db.BatchResult{{Success: 1, Duplicates: 2}}, errs: []error{nil}}
+	res, err := (&Pipeline{Source: newFakeSource(3), Mapping: compileMapping(t), Target: tg}).Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := fstest.MapFS{
-		"good.xml":    &fstest.MapFile{Data: []byte("<Root><Account><Number>1</Number></Account></Root>")},
-		"missing.xml": &fstest.MapFile{Data: []byte("<Root><Account/></Root>")},
+	if res.Files != 3 || res.Inserted != 1 || res.Duplicates != 2 || res.Failed != 0 {
+		t.Fatalf("res = %+v, want 1 inserted / 2 duplicates / 0 failed", res)
 	}
-	target := &fakeTarget{batchSize: 10}
-	res, err := (&Pipeline{Source: src, Mapping: mapping, Target: target}).Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Files != 2 || res.Inserted != 1 || res.Failed != 1 || target.inserted != 1 {
-		t.Fatalf("res = %+v inserted=%d, want 1 inserted / 1 failed", res, target.inserted)
-	}
-	if len(res.Errors) != 1 || !strings.Contains(res.Errors[0], "missing.xml") || !strings.Contains(res.Errors[0], "required path") {
-		t.Errorf("errors = %v, want missing.xml required-path error", res.Errors)
+	if res.Inserted+res.Duplicates+res.Failed != res.Files {
+		t.Errorf("Inserted+Duplicates+Failed = %d, want Files = %d", res.Inserted+res.Duplicates+res.Failed, res.Files)
 	}
 }

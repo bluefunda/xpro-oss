@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"time"
@@ -27,6 +29,12 @@ type AppConfig struct {
 
 	// Workers bounds how many batches process concurrently. Defaults to 8.
 	Workers int `yaml:"workers"`
+
+	// MaxBatchBytes closes a batch early once its files' listed sizes add up
+	// past this many bytes (0 = batches are bounded by batchSize only). Peak
+	// memory is roughly workers x batch size x file size; this bounds it when
+	// file sizes vary.
+	MaxBatchBytes int64 `yaml:"maxBatchBytes"`
 }
 
 // SourceConfig describes where XML files are read from.
@@ -35,6 +43,49 @@ type SourceConfig struct {
 	Type string     `yaml:"type"`
 	Path string     `yaml:"path"`
 	SFTP SFTPConfig `yaml:"sftp"`
+
+	// Include and Exclude select files by base name with path.Match globs
+	// (e.g. "*.xml"). A file is processed if Include is empty or any pattern
+	// matches, and no Exclude pattern matches (Exclude wins).
+	Include []string `yaml:"include"`
+	Exclude []string `yaml:"exclude"`
+
+	// MinAge skips files modified more recently than this (e.g. "30s"), so a
+	// file that is still being uploaded is not read half-written; it is
+	// picked up by a later run. 0 = no age check. For SFTP the server's
+	// modification time is compared with this host's clock.
+	MinAge time.Duration `yaml:"minAge"`
+
+	// MaxFileSize is the largest file, in bytes, that will be read (0 = no
+	// limit). A larger file is counted as failed with a clear error instead
+	// of being loaded into memory.
+	MaxFileSize int64 `yaml:"maxFileSize"`
+
+	// OnSuccess / OnFailure say what happens to each file once its outcome is
+	// known: nothing (default), move into a directory, or delete. OnSuccess is
+	// applied only after the batch commit is confirmed; a file whose commit
+	// outcome is unknown is left untouched. OnFailure applies to files that
+	// could not be read, parsed or inserted.
+	OnSuccess FileAction `yaml:"onSuccess"`
+	OnFailure FileAction `yaml:"onFailure"`
+
+	// ClaimDir, when set, makes each file be renamed into this directory
+	// before it is read. The rename is atomic, so two instances (or two
+	// overlapping runs) can never process the same file: whoever loses the
+	// rename skips it. Files stay in ClaimDir until OnSuccess / OnFailure
+	// moves them on, so a file left there was interrupted or has an unknown
+	// commit outcome and needs a look. Requires onSuccess.
+	ClaimDir string `yaml:"claimDir"`
+}
+
+// FileAction is what to do with a file after processing it.
+type FileAction struct {
+	// Action is "none" (default), "move" or "delete".
+	Action string `yaml:"action"`
+	// Dir is the destination directory for "move", relative to the source
+	// path (e.g. "archive"); it is created if missing, and a file is never
+	// overwritten.
+	Dir string `yaml:"dir"`
 }
 
 // SFTPConfig configures the SFTP source, either directly or via BTP.
@@ -103,6 +154,13 @@ type TargetConfig struct {
 	// per-batch deadline, only the run timeout applies. A batch that times
 	// out is failed, never retried.
 	StatementTimeout time.Duration `yaml:"statementTimeout"`
+
+	// SkipDuplicates counts a row rejected by a unique constraint as a
+	// duplicate instead of a failure, so re-running the same files is safe and
+	// quiet. It needs a unique constraint covering the user's idempotency key
+	// (an XPath-mapped business ID from the XML, not the file name); xpro-oss
+	// does not create one.
+	SkipDuplicates bool `yaml:"skipDuplicates"`
 }
 
 // RetryConfig is the retry policy for whole-batch transient failures. Partial
@@ -162,6 +220,19 @@ func Load(path string) (*AppConfig, error) {
 	}
 	expandStrings(reflect.ValueOf(&cfg).Elem())
 
+	if err := cfg.Source.validateLifecycle(); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := validateGlobs(cfg.Source.Include, "source.include"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := validateGlobs(cfg.Source.Exclude, "source.exclude"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if cfg.Source.MinAge < 0 {
+		return nil, fmt.Errorf("parse %s: source.minAge must not be negative", path)
+	}
+
 	if cfg.Source.Type == "" {
 		cfg.Source.Type = "local"
 	}
@@ -171,7 +242,57 @@ func Load(path string) (*AppConfig, error) {
 	if cfg.Workers <= 0 {
 		cfg.Workers = 8
 	}
+	if cfg.Source.MaxFileSize < 0 || cfg.MaxBatchBytes < 0 {
+		return nil, fmt.Errorf("parse %s: maxFileSize and maxBatchBytes must not be negative", path)
+	}
 	return &cfg, nil
+}
+
+// validateGlobs rejects malformed path.Match patterns at load time, so a typo
+// fails startup instead of every run.
+func validateGlobs(patterns []string, field string) error {
+	for _, p := range patterns {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("%s: pattern %q: %w", field, p, err)
+		}
+	}
+	return nil
+}
+
+// validateLifecycle checks the onSuccess / onFailure / claimDir settings, so a
+// typo fails startup instead of every run.
+func (s SourceConfig) validateLifecycle() error {
+	for field, a := range map[string]FileAction{"source.onSuccess": s.OnSuccess, "source.onFailure": s.OnFailure} {
+		switch a.Action {
+		case "", "none", "delete":
+		case "move":
+			if err := validRelDir(a.Dir); err != nil {
+				return fmt.Errorf("%s.dir: %w", field, err)
+			}
+		default:
+			return fmt.Errorf("%s.action %q: want none, move or delete", field, a.Action)
+		}
+	}
+	if s.ClaimDir != "" {
+		if err := validRelDir(s.ClaimDir); err != nil {
+			return fmt.Errorf("source.claimDir: %w", err)
+		}
+		if a := s.OnSuccess.Action; a == "" || a == "none" {
+			return errors.New("source.claimDir needs source.onSuccess (move or delete), or processed files would pile up in it")
+		}
+	}
+	return nil
+}
+
+// validRelDir requires a clean directory path relative to the source root.
+func validRelDir(dir string) error {
+	if dir == "" || dir == "." {
+		return errors.New("a directory is required")
+	}
+	if !fs.ValidPath(dir) {
+		return fmt.Errorf("%q must be a relative path inside the source (no leading slash, no \"..\")", dir)
+	}
+	return nil
 }
 
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
