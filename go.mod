@@ -1,6 +1,6 @@
 module github.com/bluefunda/xpro-oss
 
-go 1.26.9
+go 1.26.11
 
 require (
 	github.com/SAP/go-hdb v1.23.0
