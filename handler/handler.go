@@ -18,6 +18,10 @@ import (
 // defaultRunTimeout bounds one /process run when Options.RunTimeout is unset.
 const defaultRunTimeout = 30 * time.Minute
 
+// defaultRetryDelay is the pause before a batch's first retry when
+// Options.RetryDelay is unset.
+const defaultRetryDelay = time.Second
+
 // SourceFactory opens a fresh source for one /process run. closeFn, if
 // non-nil, is called when the run ends (an SFTP source connects a new session
 // per run; os.DirFS needs neither connecting nor closing). The factory — not
@@ -29,6 +33,14 @@ type Options struct {
 	BatchSize  int           // 0 = the target's default
 	Workers    int           // 0 = pipeline default
 	RunTimeout time.Duration // 0 = 30 minutes
+
+	// Batch retry policy and per-batch deadline; see process.Pipeline. The
+	// zero value retries once after 1s, with no jitter and no deadline.
+	RetryAttempts    int
+	RetryDelay       time.Duration // 0 = 1s
+	RetryMaxDelay    time.Duration
+	RetryJitter      bool
+	StatementTimeout time.Duration
 
 	// Memory bounds; see process.Pipeline. 0 = unlimited.
 	MaxFileSize   int64
