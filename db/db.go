@@ -215,6 +215,15 @@ func (i *Inserter) InsertBatch(ctx context.Context, records []model.Record) (Bat
 			}
 		}
 		if _, err := stmt.ExecContext(ctx, rec.Values()...); err != nil {
+			// Without savepoints nothing else turns a dropped connection into
+			// a transaction-level failure (on Postgres/Oracle the next
+			// ROLLBACK TO SAVEPOINT fails). Do it here, so the whole batch is
+			// reported failed and retried instead of every remaining row
+			// failing and the COMMIT then being classed uncertain. The
+			// transaction is dead with the connection, so nothing landed.
+			if !d.Savepoints && Retryable(err) {
+				return BatchResult{Failed: len(records)}, fmt.Errorf("%s: insert %s: %w", d.Name, rec.SourceName, err)
+			}
 			if i.target.SkipDuplicates && d.IsDuplicate != nil && d.IsDuplicate(err) {
 				result.Duplicates++
 			} else {
