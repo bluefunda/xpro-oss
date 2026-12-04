@@ -25,6 +25,12 @@ type fakeDB struct {
 	failRollback  bool   // fail "ROLLBACK TO SAVEPOINT"
 	badValue      string // an INSERT whose args contain this value fails
 	failExec      bool   // fail every direct Exec (used for Exec tests)
+
+	// execErr, when set, is returned by every prepared-statement Exec after
+	// execErrAfter successful ones — a connection dropping mid-batch.
+	execErr      error
+	execErrAfter int
+	execs        int
 }
 
 func (f *fakeDB) record(s string) {
@@ -83,6 +89,9 @@ func (c *fakeConn) ExecContext(_ context.Context, q string, _ []driver.NamedValu
 	case strings.HasPrefix(q, "SAVEPOINT") && c.f.failSavepoint:
 		return nil, errors.New("savepoint boom")
 	case strings.HasPrefix(q, "ROLLBACK TO SAVEPOINT") && c.f.failRollback:
+		if c.f.execErr != nil { // connection already dropped: same error again
+			return nil, c.f.execErr
+		}
 		return nil, errors.New("rollback boom")
 	case c.f.failExec:
 		return nil, errors.New("exec boom")
@@ -99,6 +108,13 @@ func (s *fakeStmt) Close() error  { return nil }
 func (s *fakeStmt) NumInput() int { return -1 }
 func (s *fakeStmt) Exec(args []driver.Value) (driver.Result, error) {
 	s.f.record(fmt.Sprintf("%s %v", s.q, args))
+	s.f.mu.Lock()
+	s.f.execs++
+	drop := s.f.execErr != nil && s.f.execs > s.f.execErrAfter
+	s.f.mu.Unlock()
+	if drop {
+		return nil, s.f.execErr
+	}
 	for _, a := range args {
 		if s.f.badValue != "" && a == s.f.badValue {
 			return nil, errors.New("constraint violated")

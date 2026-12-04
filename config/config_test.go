@@ -172,3 +172,32 @@ func TestLoad_SourceSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_RetryAndStatementTimeout(t *testing.T) {
+	yml := "target:\n  statementTimeout: 30s\n  retry:\n    attempts: 4\n    delay: 250ms\n    maxDelay: 5s\n    jitter: true\n"
+	cfg, err := Load(writeConfig(t, yml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cfg.Target.Retry
+	if r.Attempts != 4 || r.Delay != 250*time.Millisecond || r.MaxDelay != 5*time.Second || !r.Jitter {
+		t.Errorf("retry = %+v", r)
+	}
+	if cfg.Target.StatementTimeout != 30*time.Second {
+		t.Errorf("statementTimeout = %v", cfg.Target.StatementTimeout)
+	}
+
+	// Unset keeps the zero value, which the pipeline treats as the defaults.
+	cfg, err = Load(writeConfig(t, "target:\n  db: postgres\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Target.Retry != (RetryConfig{}) || cfg.Target.StatementTimeout != 0 {
+		t.Errorf("unset retry/timeout = %+v / %v, want zero", cfg.Target.Retry, cfg.Target.StatementTimeout)
+	}
+
+	// A typo is still rejected by the strict decoder.
+	if _, err := Load(writeConfig(t, "target:\n  retry:\n    attemps: 3\n")); err == nil {
+		t.Error("unknown retry key: want error")
+	}
+}

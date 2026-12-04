@@ -125,6 +125,12 @@ target:
   database: "xpro"
   schema: "public"
   sslmode: "disable"
+  # statementTimeout: 30s    # per-batch insert deadline; unset = only the run timeout applies
+  # retry:                   # whole-batch transient failures only; defaults shown
+  #   attempts: 2            # total tries incl. the first (2 = one retry, 1 = never retry)
+  #   delay: 1s              # pause before the first retry, doubling each time
+  #   maxDelay: 0s           # cap on the pause (0 = no cap)
+  #   jitter: false          # randomize each pause in [0, delay]
 
 workers: 8
 
@@ -136,6 +142,14 @@ mapping:
   - column: raw_xml
     xpath: ""                # empty xpath = store the raw file content
 ```
+
+By default a file whose XPath matches nothing stores an empty string in that
+column (an element that is present but empty is a match). Add `required: true` to
+a mapping to fail such a file instead: it is counted as failed with a
+`required path ... not found` error and the rest of the batch is still inserted.
+`required` needs an `xpath` and cannot be combined with `const`. This is more
+reliable than a `NOT NULL` constraint, because Oracle stores `''` as `NULL` while
+Postgres and HANA keep `''`.
 
 `${VAR}` references in any string value are expanded from the process environment
 after the file is parsed, so a value containing quotes or newlines cannot change
@@ -151,6 +165,12 @@ a file still being uploaded is not read half-written; skipped files are reported
 `skipped` in the run result and picked up by a later run. `limit` applies after
 filtering. For SFTP, `minAge` compares the server's modification time with this host's
 clock, so keep the two roughly in sync.
+
+A batch is retried only when its whole transaction failed with a transient error
+(dropped or refused connection, EOF, network timeout). Partial failures, server-side
+errors and uncertain commits are never retried, whatever `target.retry` says. A batch
+that exceeds `target.statementTimeout` is failed, not retried, because the outcome of
+a timed-out commit is unknown.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a
