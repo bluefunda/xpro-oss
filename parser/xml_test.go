@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/bluefunda/xpro-oss/config"
@@ -179,5 +180,56 @@ func TestParse_EmptyConstIsNotRawXML(t *testing.T) {
 	}
 	if rec.Columns[0].Value != "" || rec.Columns[1].Value != "<a/>" {
 		t.Errorf("columns = %+v", rec.Columns)
+	}
+}
+
+// TestParse_Required confirms a Required mapping fails the file when its
+// path matches nothing, but accepts an element that is present and empty.
+func TestParse_Required(t *testing.T) {
+	const base = "/abap/values/GS_DOC_HEADER/SNAP_DATA/"
+	t.Run("absent fails", func(t *testing.T) {
+		mapping, err := Compile([]config.MappingField{{Column: "x", XPath: base + "DOES_NOT_EXIST", Required: true}})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		_, err = Parse("sample.xml", []byte(billingEnvelopeFixture), mapping)
+		if err == nil || !strings.Contains(err.Error(), `required path "`+base+`DOES_NOT_EXIST" not found`) {
+			t.Fatalf("Parse err = %v, want required-path error", err)
+		}
+	})
+	t.Run("present but empty passes", func(t *testing.T) {
+		mapping, err := Compile([]config.MappingField{{Column: "x", XPath: base + "FINALBILLREFUND", Required: true}})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		if _, err := Parse("sample.xml", []byte(billingEnvelopeFixture), mapping); err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+	})
+	t.Run("present passes", func(t *testing.T) {
+		mapping, err := Compile([]config.MappingField{{Column: "x", XPath: base + "PREMISENUMBER", Required: true}})
+		if err != nil {
+			t.Fatalf("Compile: %v", err)
+		}
+		rec, err := Parse("sample.xml", []byte(billingEnvelopeFixture), mapping)
+		if err != nil || rec.Columns[0].Value != "PR-0004321" {
+			t.Fatalf("Parse = %v, %v", rec, err)
+		}
+	})
+	t.Run("not required stays lenient", func(t *testing.T) {
+		mapping, _ := Compile([]config.MappingField{{Column: "x", XPath: base + "DOES_NOT_EXIST"}})
+		if _, err := Parse("sample.xml", []byte(billingEnvelopeFixture), mapping); err != nil {
+			t.Fatalf("Parse: %v", err)
+		}
+	})
+}
+
+func TestCompile_RequiredRejectsConstAndRawFile(t *testing.T) {
+	c := "v"
+	if _, err := Compile([]config.MappingField{{Column: "x", XPath: "/a", Const: &c, Required: true}}); err == nil {
+		t.Error("required + const: want error")
+	}
+	if _, err := Compile([]config.MappingField{{Column: "x", Required: true}}); err == nil {
+		t.Error("required without xpath: want error")
 	}
 }
