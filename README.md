@@ -136,6 +136,14 @@ mapping:
     xpath: ""                # empty xpath = store the raw file content
 ```
 
+By default a file whose XPath matches nothing stores an empty string in that
+column (an element that is present but empty is a match). Add `required: true` to
+a mapping to fail such a file instead: it is counted as failed with a
+`required path ... not found` error and the rest of the batch is still inserted.
+`required` needs an `xpath` and cannot be combined with `const`. This is more
+reliable than a `NOT NULL` constraint, because Oracle stores `''` as `NULL` while
+Postgres and HANA keep `''`.
+
 `${VAR}` references in any string value are expanded from the process environment
 after the file is parsed, so a value containing quotes or newlines cannot change
 the document structure; a reference to an unset variable expands to an empty
