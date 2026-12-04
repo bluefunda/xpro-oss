@@ -123,6 +123,12 @@ target:
   schema: "public"
   sslmode: "disable"
   # skipDuplicates: false    # count unique-constraint violations as duplicates, not failures (see below)
+  # statementTimeout: 30s    # per-batch insert deadline; unset = only the run timeout applies
+  # retry:                   # whole-batch transient failures only; defaults shown
+  #   attempts: 2            # total tries incl. the first (2 = one retry, 1 = never retry)
+  #   delay: 1s              # pause before the first retry, doubling each time
+  #   maxDelay: 0s           # cap on the pause (0 = no cap)
+  #   jitter: false          # randomize each pause in [0, delay]
 
 workers: 8
 
@@ -161,6 +167,12 @@ file name, and a `const` is the same for every file. xpro-oss does not create th
 database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
 `ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
 commit is still never retried.
+
+A batch is retried only when its whole transaction failed with a transient error
+(dropped or refused connection, EOF, network timeout). Partial failures, server-side
+errors and uncertain commits are never retried, whatever `target.retry` says. A batch
+that exceeds `target.statementTimeout` is failed, not retried, because the outcome of
+a timed-out commit is unknown.
 
 For SFTP, set `source.sftp.knownHosts` to an OpenSSH `known_hosts` file to verify
 the server's host key. When it is empty, host keys are **not** verified and a

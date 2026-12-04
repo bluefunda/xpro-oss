@@ -2,8 +2,8 @@
 // split file names into DB-aware batches, run each batch in its own
 // goroutine bounded by a worker pool (not one goroutine per file — see
 // xpro's AGENTS.md notes on why unbounded fan-out doesn't scale safely),
-// and retry a batch once inline when the whole transaction fails with a
-// transient, connection-level error. This inline retry replaces the separate
+// and retry a batch inline (once by default; see Pipeline.MaxAttempts) when the
+// whole transaction fails with a transient, connection-level error. This inline retry replaces the separate
 // retry-processor daemon xpro used.
 package process
 
@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -35,16 +37,32 @@ type Inserter interface {
 // target for a single run. Source is only read: whoever created it (and
 // connected it, if it needs a session) owns closing it.
 type Pipeline struct {
-	Source     fs.FS
-	Mapping    []parser.Mapping
-	Target     Inserter
-	BatchSize  int           // 0 = Target.DefaultBatchSize()
-	Workers    int           // 0 = 8
-	Limit      int           // 0 = no limit; otherwise cap the number of files processed this run
-	MaxErrors  int           // 0 = 100; cap on Result.Errors entries kept
-	RetryDelay time.Duration // pause before the single transient-failure retry; 0 = none
-	Logger     *slog.Logger  // nil = slog.Default()
+	Source    fs.FS
+	Mapping   []parser.Mapping
+	Target    Inserter
+	BatchSize int          // 0 = Target.DefaultBatchSize()
+	Workers   int          // 0 = 8
+	Limit     int          // 0 = no limit; otherwise cap the number of files processed this run
+	MaxErrors int          // 0 = 100; cap on Result.Errors entries kept
+	Logger    *slog.Logger // nil = slog.Default()
+
+	// Retry policy for a batch whose whole transaction failed with a
+	// transient error (see runBatch). Zero values reproduce the original
+	// behaviour: one retry, no pause.
+	MaxAttempts   int           // total tries per batch including the first; 0 = 2 (one retry), 1 = never retry
+	RetryDelay    time.Duration // pause before the first retry; doubles on each further retry; 0 = none
+	RetryMaxDelay time.Duration // cap on the pause between retries; 0 = no cap
+	RetryJitter   bool          // randomize each pause in [0, delay] ("full jitter")
+
+	// StatementTimeout bounds one InsertBatch attempt; 0 = no per-batch
+	// deadline (only the run's context applies). A batch that times out is
+	// failed, not retried: db.Retryable treats context.DeadlineExceeded as
+	// non-retryable because the outcome of a timed-out commit is unknown.
+	StatementTimeout time.Duration
 }
+
+// defaultMaxAttempts keeps the original "retry once" behaviour.
+const defaultMaxAttempts = 2
 
 // Result summarizes one pipeline run. Every file is accounted for:
 // Inserted + Duplicates + Failed == Files unless the run was interrupted (see
@@ -177,7 +195,8 @@ dispatch:
 // that can't be read or parsed are counted as failed (with their error) —
 // never silently dropped. When the whole transaction fails with a transient
 // error (db.Retryable: dropped connection, timeout — not a server-side error
-// or an uncertain commit) and no row got through, it retries once. Per-row
+// or an uncertain commit) and no row got through, it retries the batch (see
+// insertWithRetry). Per-row
 // failures are already isolated by the Inserter and are not retried, since
 // re-running a partially-successful batch risks duplicate-key errors on the
 // rows that already committed.
@@ -205,21 +224,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 		return out
 	}
 
-	result, err := p.Target.InsertBatch(ctx, records)
-	if err != nil && result.Success == 0 && result.Failed == len(records) && db.Retryable(err) && ctx.Err() == nil {
-		log.Warn("batch failed entirely, retrying once", "batch", idx, "err", err)
-		if p.RetryDelay > 0 {
-			select {
-			case <-time.After(p.RetryDelay):
-			case <-ctx.Done():
-			}
-		}
-		if ctx.Err() == nil {
-			if retryResult, retryErr := p.Target.InsertBatch(ctx, records); retryErr == nil || retryResult.Success > 0 {
-				result, err = retryResult, retryErr
-			}
-		}
-	}
+	result, err := p.insertWithRetry(ctx, log, idx, records)
 
 	if err != nil {
 		// Transaction-level failure: report why, not just how many.
@@ -230,6 +235,81 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 	out.Duplicates += result.Duplicates
 	out.Errors = append(out.Errors, result.Errors...)
 	return out
+}
+
+// wholeBatchFailed reports whether InsertBatch failed at the transaction level
+// with nothing committed: the only case where a retry cannot duplicate rows.
+func wholeBatchFailed(res db.BatchResult, err error, records int) bool {
+	return err != nil && res.Success == 0 && res.Failed == records
+}
+
+// insertWithRetry inserts records, retrying the whole batch up to
+// MaxAttempts-1 times, and only when the whole transaction failed (no row got
+// through) with a transient error (db.Retryable: dropped connection, network
+// timeout; never a server-side error, a deadline, or an uncertain commit).
+// If the retries all fail, the first attempt's result and error are returned.
+func (p *Pipeline) insertWithRetry(ctx context.Context, log *slog.Logger, idx int, records []model.Record) (db.BatchResult, error) {
+	attempts := p.MaxAttempts
+	if attempts <= 0 {
+		attempts = defaultMaxAttempts
+	}
+	result, err := p.insertOnce(ctx, records)
+	lastRes, lastErr := result, err
+	for retry := 1; retry < attempts; retry++ {
+		if !wholeBatchFailed(lastRes, lastErr, len(records)) || !db.Retryable(lastErr) || ctx.Err() != nil {
+			break
+		}
+		log.Warn("batch failed entirely, retrying", "batch", idx, "retry", retry, "of", attempts-1, "err", lastErr)
+		if d := backoff(p.RetryDelay, p.RetryMaxDelay, retry, p.RetryJitter); d > 0 {
+			t := time.NewTimer(d)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		lastRes, lastErr = p.insertOnce(ctx, records)
+		if lastErr == nil || lastRes.Success > 0 {
+			return lastRes, lastErr
+		}
+	}
+	return result, err
+}
+
+// insertOnce runs one InsertBatch attempt under StatementTimeout, if set.
+func (p *Pipeline) insertOnce(ctx context.Context, records []model.Record) (db.BatchResult, error) {
+	if p.StatementTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, p.StatementTimeout)
+		defer cancel()
+	}
+	return p.Target.InsertBatch(ctx, records)
+}
+
+// backoff returns the pause before retry number retry (1-based): base doubled
+// per earlier retry, capped at max when max > 0, and with jitter a uniformly
+// random value in [0, that].
+func backoff(base, max time.Duration, retry int, jitter bool) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	d := base
+	for i := 1; i < retry && (max <= 0 || d < max); i++ {
+		if d > math.MaxInt64/2 {
+			break
+		}
+		d *= 2
+	}
+	if max > 0 && d > max {
+		d = max
+	}
+	if jitter {
+		d = time.Duration(rand.Int64N(int64(d) + 1))
+	}
+	return d
 }
 
 // splitInGroups splits names into batches of at most groupSize.

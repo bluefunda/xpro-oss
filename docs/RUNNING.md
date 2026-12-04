@@ -118,6 +118,7 @@ target:
   db: postgres                # postgres | oracle | hana
   table: "public.records"
   batchSize: 100              # rows per transaction
+  # statementTimeout: 30s     # optional per-batch deadline; retry policy: see target.retry in the README
   host: db
   port: 5432
   user: xpro

@@ -14,6 +14,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -99,6 +100,32 @@ type TargetConfig struct {
 	// (an XPath-mapped business ID from the XML, not the file name); xpro-oss
 	// does not create one.
 	SkipDuplicates bool `yaml:"skipDuplicates"`
+
+	// Retry tunes the inline retry of a batch whose whole transaction failed
+	// with a transient error. The zero value keeps the defaults: one retry
+	// after 1 s, no jitter.
+	Retry RetryConfig `yaml:"retry"`
+
+	// StatementTimeout bounds one batch insert attempt (e.g. "30s"); 0 = no
+	// per-batch deadline, only the run timeout applies. A batch that times
+	// out is failed, never retried.
+	StatementTimeout time.Duration `yaml:"statementTimeout"`
+}
+
+// RetryConfig is the retry policy for whole-batch transient failures. Partial
+// failures and uncertain commits are never retried, whatever is set here.
+type RetryConfig struct {
+	// Attempts is the total number of tries per batch including the first:
+	// 0 = default (2, i.e. one retry), 1 = never retry.
+	Attempts int `yaml:"attempts"`
+	// Delay is the pause before the first retry (0 = default 1s); it doubles
+	// on each further retry.
+	Delay time.Duration `yaml:"delay"`
+	// MaxDelay caps the pause between retries (0 = no cap).
+	MaxDelay time.Duration `yaml:"maxDelay"`
+	// Jitter randomizes each pause in [0, delay], so replicas don't retry in
+	// lockstep.
+	Jitter bool `yaml:"jitter"`
 }
 
 // MappingField maps one value onto one target column. Exactly one of XPath
