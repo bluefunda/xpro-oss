@@ -133,7 +133,8 @@ mapping:                      # drives both the XPath extraction and the INSERT 
 
 Per-database fields (service name, TLS mode, schema) are commented in each
 `examples/<db>/config.yaml`; the full reference is in the [README](../README.md).
-Only the **first** XPath match per file goes into a column.
+Only the **first** XPath match per file goes into a column. A mapping with
+`required: true` fails any file whose XPath matches nothing (see the README).
 
 ## Triggering runs
 
