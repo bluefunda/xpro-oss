@@ -158,8 +158,8 @@ type TargetConfig struct {
 	// SkipDuplicates counts a row rejected by a unique constraint as a
 	// duplicate instead of a failure, so re-running the same files is safe and
 	// quiet. It needs a unique constraint covering the user's idempotency key
-	// (e.g. a source-file-name or content-hash column); xpro-oss does not
-	// create one.
+	// (an XPath-mapped business ID from the XML, not the file name); xpro-oss
+	// does not create one.
 	SkipDuplicates bool `yaml:"skipDuplicates"`
 }
 

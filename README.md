@@ -189,8 +189,9 @@ By default, re-running files that are already loaded fails their rows on your un
 constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
 constraint as a **duplicate** instead (reported as `duplicates` in the run result): it is
 neither inserted nor failed, and the rest of the batch is unaffected. This needs a unique
-constraint covering your idempotency key (for example a source-file-name or content-hash
-column filled through a `const` or XPath mapping); xpro-oss does not create one. Only the
+constraint covering your idempotency key. The key must come from the XML content through
+an XPath mapping (for example a document or bill ID element); a mapping cannot read the
+file name, and a `const` is the same for every file. xpro-oss does not create the constraint. Only the
 database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
 `ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
 commit is still never retried.
