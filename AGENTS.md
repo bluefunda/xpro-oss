@@ -82,6 +82,9 @@ support, optional script splitting) plus a `driver.Connector` built in
 - **HANA** (`Savepoints=false`): HANA has no `SAVEPOINT` statement, but rolls a
   failed statement back on its own and keeps the transaction usable — so the
   loop just records the failure and continues. Never emit SAVEPOINT SQL for HANA.
+  The exception is a retryable (connection-level) row error: with no savepoint
+  to fail, `InsertBatch` itself aborts and returns a transaction-level failure,
+  so the batch is retried instead of ending as an uncertain commit.
 - Placeholders differ per driver: `$n` (Postgres), `:n` (Oracle), `?` (HANA).
 - `process.Pipeline` retries a batch once, and only when the whole transaction
   failed (`Success==0`, every record failed) **and** `db.Retryable(err)` says the
