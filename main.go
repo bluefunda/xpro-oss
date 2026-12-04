@@ -94,11 +94,16 @@ func run(ctx context.Context) error {
 	runCtx, cancelRuns := context.WithCancel(context.Background())
 	defer cancelRuns()
 	h := handler.New(runCtx, handler.Options{
-		BatchSize: cfg.Target.BatchSize,
-		Workers:   cfg.Workers,
-		OnSuccess: fileAction(cfg.Source.OnSuccess),
-		OnFailure: fileAction(cfg.Source.OnFailure),
-		ClaimDir:  cfg.Source.ClaimDir,
+		BatchSize:        cfg.Target.BatchSize,
+		Workers:          cfg.Workers,
+		RetryAttempts:    cfg.Target.Retry.Attempts,
+		RetryDelay:       cfg.Target.Retry.Delay,
+		RetryMaxDelay:    cfg.Target.Retry.MaxDelay,
+		RetryJitter:      cfg.Target.Retry.Jitter,
+		StatementTimeout: cfg.Target.StatementTimeout,
+		OnSuccess:        fileAction(cfg.Source.OnSuccess),
+		OnFailure:        fileAction(cfg.Source.OnFailure),
+		ClaimDir:         cfg.Source.ClaimDir,
 	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)

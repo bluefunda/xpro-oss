@@ -142,6 +142,45 @@ func TestInsertBatch_IsolatesBadRow_NoSavepoints(t *testing.T) {
 	}
 }
 
+// A dropped connection mid-batch must fail the whole batch with a retryable
+// transaction-level error on every dialect. HANA has no savepoints to turn the
+// drop into one (ROLLBACK TO SAVEPOINT failing), so it must be detected on the
+// row's own error — otherwise the remaining rows are counted as row failures
+// and the failed COMMIT is classed uncertain, which is never retried.
+func TestInsertBatch_ConnectionDropFailsWholeBatch(t *testing.T) {
+	for _, d := range []Dialect{Postgres, Oracle, HANA} {
+		t.Run(d.Name, func(t *testing.T) {
+			// failRollback: on a real drop, ROLLBACK TO SAVEPOINT fails too.
+			f := &fakeDB{execErr: io.ErrUnexpectedEOF, execErrAfter: 1, failRollback: true}
+			recs := []model.Record{rec("one.xml", "1"), rec("two.xml", "2"), rec("three.xml", "3")}
+
+			res, err := newInserter(t, f, d).InsertBatch(context.Background(), recs)
+			if err == nil {
+				t.Fatalf("err = nil, result = %+v; want a transaction-level error", res)
+			}
+			if res.Success != 0 || res.Failed != len(recs) {
+				t.Errorf("result = %+v, want 0 ok / %d failed", res, len(recs))
+			}
+			if errors.Is(err, ErrCommitUncertain) {
+				t.Errorf("err = %v: a dropped connection mid-batch is not an uncertain commit", err)
+			}
+			if !Retryable(err) {
+				t.Errorf("Retryable(%v) = false, want true so the pipeline retries the batch", err)
+			}
+		})
+	}
+}
+
+// A server-side row error on HANA must still only fail that row.
+func TestInsertBatch_ServerRowErrorStaysIsolatedOnHANA(t *testing.T) {
+	f := &fakeDB{badValue: "bad"}
+	recs := []model.Record{rec("one.xml", "1"), rec("two.xml", "bad"), rec("three.xml", "3")}
+	res, err := newInserter(t, f, HANA).InsertBatch(context.Background(), recs)
+	if err != nil || res.Success != 2 || res.Failed != 1 {
+		t.Fatalf("res = %+v, err = %v, want 2 ok / 1 failed / nil", res, err)
+	}
+}
+
 func TestInsertBatch_TransactionFailures(t *testing.T) {
 	tests := []struct {
 		name    string

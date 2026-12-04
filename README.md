@@ -126,6 +126,12 @@ target:
   database: "xpro"
   schema: "public"
   sslmode: "disable"
+  # statementTimeout: 30s    # per-batch insert deadline; unset = only the run timeout applies
+  # retry:                   # whole-batch transient failures only; defaults shown
+  #   attempts: 2            # total tries incl. the first (2 = one retry, 1 = never retry)
+  #   delay: 1s              # pause before the first retry, doubling each time
+  #   maxDelay: 0s           # cap on the pause (0 = no cap)
+  #   jitter: false          # randomize each pause in [0, delay]
 
 workers: 8
 
@@ -138,6 +144,14 @@ mapping:
     xpath: ""                # empty xpath = store the raw file content
 ```
 
+By default a file whose XPath matches nothing stores an empty string in that
+column (an element that is present but empty is a match). Add `required: true` to
+a mapping to fail such a file instead: it is counted as failed with a
+`required path ... not found` error and the rest of the batch is still inserted.
+`required` needs an `xpath` and cannot be combined with `const`. This is more
+reliable than a `NOT NULL` constraint, because Oracle stores `''` as `NULL` while
+Postgres and HANA keep `''`.
+
 `${VAR}` references in any string value are expanded from the process environment
 after the file is parsed, so a value containing quotes or newlines cannot change
 the document structure; a reference to an unset variable expands to an empty
@@ -145,6 +159,12 @@ string and logs a warning. Unknown keys are rejected (a typo such as `xpth:` is 
 error, not a silent change of behavior). A mapping with `const:` always stores
 that value — even an empty one — while a mapping with neither `xpath` nor `const`
 stores the raw file.
+
+A batch is retried only when its whole transaction failed with a transient error
+(dropped or refused connection, EOF, network timeout). Partial failures, server-side
+errors and uncertain commits are never retried, whatever `target.retry` says. A batch
+that exceeds `target.statementTimeout` is failed, not retried, because the outcome of
+a timed-out commit is unknown.
 
 ### File lifecycle and running more than once
 

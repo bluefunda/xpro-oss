@@ -111,17 +111,25 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		defer func() { _ = closeFn() }()
 	}
 
+	retryDelay := h.opts.RetryDelay
+	if retryDelay <= 0 {
+		retryDelay = defaultRetryDelay
+	}
 	p := &process.Pipeline{
-		Source:     src,
-		Mapping:    h.mapping,
-		Target:     h.target,
-		BatchSize:  h.opts.BatchSize,
-		Workers:    h.opts.Workers,
-		Limit:      limit,
-		RetryDelay: time.Second,
-		OnSuccess:  h.opts.OnSuccess,
-		OnFailure:  h.opts.OnFailure,
-		ClaimDir:   h.opts.ClaimDir,
+		Source:           src,
+		Mapping:          h.mapping,
+		Target:           h.target,
+		BatchSize:        h.opts.BatchSize,
+		Workers:          h.opts.Workers,
+		Limit:            limit,
+		MaxAttempts:      h.opts.RetryAttempts,
+		RetryDelay:       retryDelay,
+		RetryMaxDelay:    h.opts.RetryMaxDelay,
+		RetryJitter:      h.opts.RetryJitter,
+		StatementTimeout: h.opts.StatementTimeout,
+		OnSuccess:        h.opts.OnSuccess,
+		OnFailure:        h.opts.OnFailure,
+		ClaimDir:         h.opts.ClaimDir,
 	}
 	return p.Run(ctx)
 }
