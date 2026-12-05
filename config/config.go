@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"time"
@@ -46,6 +47,18 @@ type SourceConfig struct {
 	// limit). A larger file is counted as failed with a clear error instead
 	// of being loaded into memory.
 	MaxFileSize int64 `yaml:"maxFileSize"`
+
+	// Include and Exclude select files by base name with path.Match globs
+	// (e.g. "*.xml"). A file is processed if Include is empty or any pattern
+	// matches, and no Exclude pattern matches (Exclude wins).
+	Include []string `yaml:"include"`
+	Exclude []string `yaml:"exclude"`
+
+	// MinAge skips files modified more recently than this (e.g. "30s"), so a
+	// file that is still being uploaded is not read half-written; it is
+	// picked up by a later run. 0 = no age check. For SFTP the server's
+	// modification time is compared with this host's clock.
+	MinAge time.Duration `yaml:"minAge"`
 }
 
 // SFTPConfig configures the SFTP source, either directly or via BTP.
@@ -173,6 +186,16 @@ func Load(path string) (*AppConfig, error) {
 	}
 	expandStrings(reflect.ValueOf(&cfg).Elem())
 
+	if err := validateGlobs(cfg.Source.Include, "source.include"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := validateGlobs(cfg.Source.Exclude, "source.exclude"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if cfg.Source.MinAge < 0 {
+		return nil, fmt.Errorf("parse %s: source.minAge must not be negative", path)
+	}
+
 	if cfg.Source.Type == "" {
 		cfg.Source.Type = "local"
 	}
@@ -186,6 +209,17 @@ func Load(path string) (*AppConfig, error) {
 		return nil, fmt.Errorf("parse %s: maxFileSize and maxBatchBytes must not be negative", path)
 	}
 	return &cfg, nil
+}
+
+// validateGlobs rejects malformed path.Match patterns at load time, so a typo
+// fails startup instead of every run.
+func validateGlobs(patterns []string, field string) error {
+	for _, p := range patterns {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("%s: pattern %q: %w", field, p, err)
+		}
+	}
+	return nil
 }
 
 var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)

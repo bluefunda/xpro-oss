@@ -129,6 +129,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		StatementTimeout: h.opts.StatementTimeout,
 		MaxFileSize:      h.opts.MaxFileSize,
 		MaxBatchBytes:    h.opts.MaxBatchBytes,
+		Include:          h.opts.Include,
+		Exclude:          h.opts.Exclude,
+		MinAge:           h.opts.MinAge,
 	}
 	return p.Run(ctx)
 }

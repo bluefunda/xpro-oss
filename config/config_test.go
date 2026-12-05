@@ -172,6 +172,26 @@ func TestLoad_SizeCaps(t *testing.T) {
 	}
 }
 
+func TestLoad_SourceSelection(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "source:\n  include: [\"*.xml\"]\n  exclude: [\"*.part\", \"tmp_*\"]\n  minAge: 30s\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := cfg.Source
+	if len(s.Include) != 1 || len(s.Exclude) != 2 || s.MinAge != 30*time.Second {
+		t.Errorf("source = %+v", s)
+	}
+	for name, body := range map[string]string{
+		"bad include":  "source:\n  include: [\"[\"]\n",
+		"bad exclude":  "source:\n  exclude: [\"[\"]\n",
+		"negative age": "source:\n  minAge: -1s\n",
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}
+
 func TestLoad_RetryAndStatementTimeout(t *testing.T) {
 	yml := "target:\n  statementTimeout: 30s\n  retry:\n    attempts: 4\n    delay: 250ms\n    maxDelay: 5s\n    jitter: true\n"
 	cfg, err := Load(writeConfig(t, yml))

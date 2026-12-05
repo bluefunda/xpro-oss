@@ -102,6 +102,9 @@ func run(ctx context.Context) error {
 		StatementTimeout: cfg.Target.StatementTimeout,
 		MaxFileSize:      cfg.Source.MaxFileSize,
 		MaxBatchBytes:    cfg.MaxBatchBytes,
+		Include:          cfg.Source.Include,
+		Exclude:          cfg.Source.Exclude,
+		MinAge:           cfg.Source.MinAge,
 	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
