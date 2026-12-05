@@ -80,6 +80,17 @@ type BatchResult struct {
 	Errors     []error
 }
 
+// RowError is a per-row insert failure, naming the source file whose row the
+// database rejected. The message is "<source>: <cause>"; callers match it with
+// errors.As to map failures back to files.
+type RowError struct {
+	SourceName string
+	Err        error
+}
+
+func (e *RowError) Error() string { return e.SourceName + ": " + e.Err.Error() }
+func (e *RowError) Unwrap() error { return e.Err }
+
 // ErrCommitUncertain marks a failed transaction commit. The server may or may
 // not have applied it, so a blind retry could insert the batch twice.
 var ErrCommitUncertain = errors.New("commit outcome unknown")
@@ -228,7 +239,7 @@ func (i *Inserter) InsertBatch(ctx context.Context, records []model.Record) (Bat
 				result.Duplicates++
 			} else {
 				result.Failed++
-				result.Errors = append(result.Errors, fmt.Errorf("%s: %w", rec.SourceName, err))
+				result.Errors = append(result.Errors, &RowError{SourceName: rec.SourceName, Err: err})
 			}
 			if d.Savepoints {
 				if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+sp); rbErr != nil {

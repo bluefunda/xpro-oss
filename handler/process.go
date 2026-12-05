@@ -132,6 +132,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		Include:          h.opts.Include,
 		Exclude:          h.opts.Exclude,
 		MinAge:           h.opts.MinAge,
+		OnSuccess:        h.opts.OnSuccess,
+		OnFailure:        h.opts.OnFailure,
+		ClaimDir:         h.opts.ClaimDir,
 	}
 	return p.Run(ctx)
 }

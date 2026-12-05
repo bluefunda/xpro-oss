@@ -115,6 +115,7 @@ source:
   type: local
   path: "/data/in"            # or type: sftp (see README)
   # include: ["*.xml"]        # optional name globs; minAge: 30s skips files still being written
+  # onSuccess: {action: move, dir: archive}   # so a rerun doesn't re-insert (see "File lifecycle" in the README)
 target:
   db: postgres                # postgres | oracle | hana
   table: "public.records"

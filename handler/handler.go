@@ -50,6 +50,11 @@ type Options struct {
 	Include []string
 	Exclude []string
 	MinAge  time.Duration
+
+	// File lifecycle; see process.Pipeline. The zero value leaves files alone.
+	OnSuccess process.Action
+	OnFailure process.Action
+	ClaimDir  string
 }
 
 // Handlers holds the dependencies every HTTP handler needs.
