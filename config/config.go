@@ -118,6 +118,13 @@ type TargetConfig struct {
 	// Ignored by oracle.
 	SSLMode string `yaml:"sslmode"`
 
+	// SkipDuplicates counts a row rejected by a unique constraint as a
+	// duplicate instead of a failure, so re-running the same files is safe and
+	// quiet. It needs a unique constraint covering the user's idempotency key
+	// (an XPath-mapped business ID from the XML, not the file name); xpro-oss
+	// does not create one.
+	SkipDuplicates bool `yaml:"skipDuplicates"`
+
 	// Retry tunes the inline retry of a batch whose whole transaction failed
 	// with a transient error. The zero value keeps the defaults: one retry
 	// after 1 s, no jitter.

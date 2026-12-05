@@ -51,26 +51,33 @@ type Dialect struct {
 	// Exec runs one by one (for databases that accept one statement per
 	// request). Nil means the script is sent whole.
 	SplitScript func(script string) ([]string, error)
+	// IsDuplicate reports whether err is the database's unique-constraint
+	// violation, from the driver's typed error (SQLSTATE / error number, never
+	// message text). Used only when target.skipDuplicates is set.
+	IsDuplicate func(err error) bool
 }
 
 // The supported dialects.
 var (
 	// Postgres: $n placeholders, savepoint isolation.
-	Postgres = Dialect{Name: "postgres", Placeholder: func(i int) string { return "$" + strconv.Itoa(i) }, Savepoints: true, BatchSize: 500}
+	Postgres = Dialect{Name: "postgres", Placeholder: func(i int) string { return "$" + strconv.Itoa(i) }, Savepoints: true, BatchSize: 500, IsDuplicate: postgresIsDuplicate}
 	// Oracle: :n placeholders, savepoint isolation. 150 rows keeps bind
 	// counts under Oracle's ~4,000 ceiling for typical column counts (e.g.
 	// 150 rows x 24 cols = 3,600); tune target.batchSize for wider mappings.
-	Oracle = Dialect{Name: "oracle", Placeholder: func(i int) string { return ":" + strconv.Itoa(i) }, Savepoints: true, BatchSize: 150}
+	Oracle = Dialect{Name: "oracle", Placeholder: func(i int) string { return ":" + strconv.Itoa(i) }, Savepoints: true, BatchSize: 150, IsDuplicate: oracleIsDuplicate}
 	// HANA: ? placeholders, statement-level rollback (no savepoints), one
 	// statement per request.
-	HANA = Dialect{Name: "hana", Placeholder: func(int) string { return "?" }, BatchSize: 500, SplitScript: splitStatements}
+	HANA = Dialect{Name: "hana", Placeholder: func(int) string { return "?" }, BatchSize: 500, SplitScript: splitStatements, IsDuplicate: hanaIsDuplicate}
 )
 
 // BatchResult summarizes one InsertBatch call.
 type BatchResult struct {
 	Success int
 	Failed  int
-	Errors  []error
+	// Duplicates counts rows rejected by a unique constraint when
+	// target.skipDuplicates is set. They are neither inserted nor failed.
+	Duplicates int
+	Errors     []error
 }
 
 // ErrCommitUncertain marks a failed transaction commit. The server may or may
@@ -217,8 +224,12 @@ func (i *Inserter) InsertBatch(ctx context.Context, records []model.Record) (Bat
 			if !d.Savepoints && Retryable(err) {
 				return BatchResult{Failed: len(records)}, fmt.Errorf("%s: insert %s: %w", d.Name, rec.SourceName, err)
 			}
-			result.Failed++
-			result.Errors = append(result.Errors, fmt.Errorf("%s: %w", rec.SourceName, err))
+			if i.target.SkipDuplicates && d.IsDuplicate != nil && d.IsDuplicate(err) {
+				result.Duplicates++
+			} else {
+				result.Failed++
+				result.Errors = append(result.Errors, fmt.Errorf("%s: %w", rec.SourceName, err))
+			}
 			if d.Savepoints {
 				if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+sp); rbErr != nil {
 					return BatchResult{Failed: len(records)}, fmt.Errorf("%s: rollback to savepoint: %w", d.Name, rbErr)
