@@ -497,3 +497,24 @@ func TestBtpDial_BadAddress(t *testing.T) {
 		}
 	}
 }
+
+// Per-row failures name their source file in a structured way, with the same
+// message text as before, so callers can map them back to files.
+func TestInsertBatch_RowErrorNamesTheFile(t *testing.T) {
+	f := &fakeDB{badValue: "bad"}
+	recs := []model.Record{rec("one.xml", "1"), rec("two.xml", "bad")}
+	res, err := newInserter(t, f, Postgres).InsertBatch(context.Background(), recs)
+	if err != nil || len(res.Errors) != 1 {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	var re *RowError
+	if !errors.As(res.Errors[0], &re) || re.SourceName != "two.xml" {
+		t.Fatalf("error %v is not a *RowError for two.xml", res.Errors[0])
+	}
+	if got := res.Errors[0].Error(); got != "two.xml: constraint violated" {
+		t.Errorf("message = %q, want the original text", got)
+	}
+	if errors.Unwrap(res.Errors[0]) == nil {
+		t.Error("RowError must unwrap to the driver error")
+	}
+}

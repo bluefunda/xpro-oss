@@ -38,6 +38,7 @@ import (
 	xdb "github.com/bluefunda/xpro-oss/db"
 	"github.com/bluefunda/xpro-oss/handler"
 	"github.com/bluefunda/xpro-oss/parser"
+	"github.com/bluefunda/xpro-oss/process"
 	"github.com/bluefunda/xpro-oss/source"
 )
 
@@ -105,6 +106,9 @@ func run(ctx context.Context) error {
 		Include:          cfg.Source.Include,
 		Exclude:          cfg.Source.Exclude,
 		MinAge:           cfg.Source.MinAge,
+		OnSuccess:        fileAction(cfg.Source.OnSuccess),
+		OnFailure:        fileAction(cfg.Source.OnFailure),
+		ClaimDir:         cfg.Source.ClaimDir,
 	}, mapping, target, newSource)
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
@@ -160,7 +164,9 @@ func buildSourceFactory(cfg *config.AppConfig, bindings *btp.Bindings) (handler.
 			return nil, fmt.Errorf("source.path is required when source.type is local")
 		}
 		return func(context.Context) (fs.FS, func() error, error) {
-			return os.DirFS(cfg.Source.Path), nil, nil
+			// source.Dir reads like os.DirFS and can also move/delete files
+			// for the onSuccess / onFailure / claimDir lifecycle.
+			return source.NewDir(cfg.Source.Path), nil, nil
 		}, nil
 
 	case "sftp":
@@ -246,4 +252,9 @@ func sftpBuilder(cfg *config.AppConfig, bindings *btp.Bindings) (func(context.Co
 	return func(context.Context) (*source.SFTP, error) {
 		return &source.SFTP{Dest: dest, Path: cfg.Source.Path, HostKeyCallback: hostKey}, nil
 	}, nil
+}
+
+// fileAction converts the config form of a post-processing file action.
+func fileAction(a config.FileAction) process.Action {
+	return process.Action{Type: a.Action, Dir: a.Dir}
 }
