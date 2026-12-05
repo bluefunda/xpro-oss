@@ -164,6 +164,25 @@ func TestLoad_SkipDuplicates(t *testing.T) {
 	}
 }
 
+func TestLoad_SizeCaps(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "maxBatchBytes: 33554432\nsource:\n  maxFileSize: 10485760\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Source.MaxFileSize != 10485760 || cfg.MaxBatchBytes != 33554432 {
+		t.Errorf("caps = %d / %d", cfg.Source.MaxFileSize, cfg.MaxBatchBytes)
+	}
+	cfg, err = Load(writeConfig(t, "workers: 2\n"))
+	if err != nil || cfg.Source.MaxFileSize != 0 || cfg.MaxBatchBytes != 0 {
+		t.Errorf("unset caps = %d / %d (%v), want 0 = unlimited", cfg.Source.MaxFileSize, cfg.MaxBatchBytes, err)
+	}
+	for _, body := range []string{"maxBatchBytes: -1\n", "source:\n  maxFileSize: -1\n"} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("%q: want error", body)
+		}
+	}
+}
+
 func TestLoad_SourceSelection(t *testing.T) {
 	cfg, err := Load(writeConfig(t, "source:\n  include: [\"*.xml\"]\n  exclude: [\"*.part\", \"tmp_*\"]\n  minAge: 30s\n"))
 	if err != nil {

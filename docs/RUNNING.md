@@ -160,6 +160,11 @@ workers (about 7x over a single worker) and flattens after ~16–32. A good defa
 `batchSize: 100`. Larger batches use much more memory for little gain, and on
 PostgreSQL and Oracle very high concurrency can fail (see Troubleshooting).
 
+Peak memory is roughly `workers × batch size × file size`. If file sizes vary, bound the
+last term: `source.maxFileSize` (bytes) fails any larger file before it is read, and the
+top-level `maxBatchBytes` closes a batch early once its files add up past that many bytes.
+Both default to 0 (unlimited).
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |

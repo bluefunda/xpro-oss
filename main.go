@@ -100,6 +100,8 @@ func run(ctx context.Context) error {
 		RetryMaxDelay:    cfg.Target.Retry.MaxDelay,
 		RetryJitter:      cfg.Target.Retry.Jitter,
 		StatementTimeout: cfg.Target.StatementTimeout,
+		MaxFileSize:      cfg.Source.MaxFileSize,
+		MaxBatchBytes:    cfg.MaxBatchBytes,
 		Include:          cfg.Source.Include,
 		Exclude:          cfg.Source.Exclude,
 		MinAge:           cfg.Source.MinAge,

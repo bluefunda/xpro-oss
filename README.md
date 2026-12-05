@@ -98,6 +98,7 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # maxFileSize: 10485760   # bytes; a larger file fails before it is read (0 = no limit)
   # include: ["*.xml"]      # path.Match globs on the file name; empty = every top-level file
   # exclude: ["*.part", "tmp_*"]   # exclude wins over include
   # minAge: 30s             # skip files modified more recently than this (still uploading)
@@ -134,6 +135,7 @@ target:
   #   jitter: false          # randomize each pause in [0, delay]
 
 workers: 8
+# maxBatchBytes: 33554432   # close a batch early past this many bytes of input (0 = by batchSize only)
 
 mapping:
   - column: account_number
@@ -166,6 +168,12 @@ a file still being uploaded is not read half-written; skipped files are reported
 `skipped` in the run result and picked up by a later run. `limit` applies after
 filtering. For SFTP, `minAge` compares the server's modification time with this host's
 clock, so keep the two roughly in sync.
+
+Memory use is roughly `workers × batch size × file size` (see
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)). `source.maxFileSize` counts a larger file as
+failed, with a clear error, instead of loading it, and `maxBatchBytes` closes a batch early
+once its files' sizes add up past that many bytes (a single larger file gets its own batch).
+Both default to 0 (unlimited).
 
 By default, re-running files that are already loaded fails their rows on your unique
 constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
