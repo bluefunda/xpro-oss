@@ -61,6 +61,21 @@ type Pipeline struct {
 	// non-retryable because the outcome of a timed-out commit is unknown.
 	StatementTimeout time.Duration
 
+	// Memory bounds. A file larger than MaxFileSize fails before it is read;
+	// 0 = no limit. MaxBatchBytes closes a batch early once the listed file
+	// sizes add up past it (a larger single file still gets its own batch);
+	// 0 = batches are bounded by BatchSize only. Peak memory scales with
+	// Workers x batch size x file size, so these cap the file-size term.
+	MaxFileSize   int64
+	MaxBatchBytes int64
+
+	// File selection, applied to each file's base name before Limit. Include
+	// and Exclude are path.Match globs (Exclude wins; empty Include = all).
+	// MinAge skips files modified more recently than this; 0 = no check.
+	Include []string
+	Exclude []string
+	MinAge  time.Duration
+
 	// File lifecycle (all off by default; needs a Source that implements
 	// FileOps, e.g. source.Dir or source.SFTP). OnSuccess runs only once the
 	// batch commit is confirmed; a file whose commit outcome is unknown is left
@@ -77,14 +92,21 @@ type Pipeline struct {
 const defaultMaxAttempts = 2
 
 // Result summarizes one pipeline run. Every file is accounted for:
-// Inserted + Failed == Files unless the run was interrupted (see Run).
+// Inserted + Duplicates + Failed == Files unless the run was interrupted (see
+// Run). Duplicates is always 0 unless target.skipDuplicates is set.
 type Result struct {
 	Files    int `json:"files"`
 	Inserted int `json:"inserted"`
+	// Duplicates counts files whose row was rejected by a unique constraint
+	// and skipped on purpose (target.skipDuplicates): already loaded, not failed.
+	Duplicates int `json:"duplicates,omitempty"`
 	// Failed counts files that were not inserted: unreadable, unparseable,
 	// rejected by the database, or never started because the run was cancelled.
 	Failed  int `json:"failed"`
 	Batches int `json:"batches"`
+	// Skipped counts files left for a later run because they were newer than
+	// MinAge. They are not part of Files.
+	Skipped int `json:"skipped,omitempty"`
 	// ActionErrors counts file moves/deletes (onSuccess / onFailure) that
 	// failed after the file's outcome was already known. The file keeps that
 	// outcome: an inserted file stays inserted.
@@ -127,15 +149,18 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("list source: %w", err)
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
-		}
+	names, tooNew, err := p.selectFiles(entries, log)
+	if err != nil {
+		return Result{}, fmt.Errorf("select files: %w", err)
+	}
+	if tooNew > 0 {
+		log.Info("skipped files newer than minAge", "count", tooNew, "minAge", p.MinAge)
 	}
 	if p.Limit > 0 && len(names) > p.Limit {
 		names = names[:p.Limit]
 	}
+	sizes := p.fileSizes(entries)
+	names, oversized := p.splitOversized(names, sizes)
 
 	batchSize := p.BatchSize
 	if batchSize <= 0 {
@@ -145,14 +170,18 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	if workers <= 0 {
 		workers = 8
 	}
-	batches := splitInGroups(names, batchSize)
+	batches := splitBatches(names, batchSize, sizes, p.MaxBatchBytes)
 
-	log.Info("pipeline run starting", "files", len(names), "batches", len(batches), "batchSize", batchSize, "workers", workers)
+	log.Info("pipeline run starting", "files", len(names)+len(oversized), "batches", len(batches), "batchSize", batchSize, "workers", workers)
 
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	res := Result{Files: len(names), Batches: len(batches)}
+	res := Result{Files: len(names) + len(oversized), Failed: len(oversized), Batches: len(batches), Skipped: tooNew}
+	for _, e := range oversized {
+		log.Error("file too large", "err", e)
+		res.addError(maxErrors, e.Error())
+	}
 
 	skipped := 0
 dispatch:
@@ -184,6 +213,7 @@ dispatch:
 			mu.Lock()
 			res.Inserted += br.Success
 			res.Failed += br.Failed
+			res.Duplicates += br.Duplicates
 			res.Files -= extras.lost
 			res.ActionErrors += len(extras.actionErrs)
 			for _, e := range extras.actionErrs {
@@ -246,7 +276,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 			continue // still in its original place; nothing to act on
 		}
 		f := tracked{name: name, loc: where}
-		raw, err := fs.ReadFile(p.Source, f.loc)
+		raw, err := p.readFile(f.loc)
 		if err != nil {
 			log.Error("read", "batch", idx, "file", name, "err", err)
 			out.Failed++
@@ -316,6 +346,7 @@ func (p *Pipeline) runBatch(ctx context.Context, log *slog.Logger, idx int, name
 	}
 	out.Success += result.Success
 	out.Failed += result.Failed
+	out.Duplicates += result.Duplicates
 	out.Errors = append(out.Errors, result.Errors...)
 	return out, extras
 }

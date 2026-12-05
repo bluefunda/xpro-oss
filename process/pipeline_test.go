@@ -368,6 +368,22 @@ func TestPipeline_UsesInjectedLogger(t *testing.T) {
 	}
 }
 
+// With skipDuplicates a rerun reports duplicates, not failures, and every file
+// is still accounted for.
+func TestPipeline_DuplicatesAreAccountedFor(t *testing.T) {
+	tg := &scriptedTarget{results: []db.BatchResult{{Success: 1, Duplicates: 2}}, errs: []error{nil}}
+	res, err := (&Pipeline{Source: newFakeSource(3), Mapping: compileMapping(t), Target: tg}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 3 || res.Inserted != 1 || res.Duplicates != 2 || res.Failed != 0 {
+		t.Fatalf("res = %+v, want 1 inserted / 2 duplicates / 0 failed", res)
+	}
+	if res.Inserted+res.Duplicates+res.Failed != res.Files {
+		t.Errorf("Inserted+Duplicates+Failed = %d, want Files = %d", res.Inserted+res.Duplicates+res.Failed, res.Files)
+	}
+}
+
 // failN returns a scriptedTarget whose first n InsertBatch calls fail the
 // whole batch with a transient error and whose next call succeeds.
 func failN(n, rows int) *scriptedTarget {

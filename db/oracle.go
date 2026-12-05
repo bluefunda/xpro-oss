@@ -3,12 +3,14 @@ package db
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 
 	"github.com/bluefunda/btp-go/connectivity"
 	go_ora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/bluefunda/xpro-oss/config"
 )
@@ -64,4 +66,11 @@ type btpDialer struct {
 
 func (d *btpDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return btpDial(ctx, d.dialer, d.locationID, "oracle", address)
+}
+
+// oracleIsDuplicate reports ORA-00001 (unique constraint violated) by its
+// error number, never by message text.
+func oracleIsDuplicate(err error) bool {
+	var oraErr *network.OracleError
+	return errors.As(err, &oraErr) && oraErr.ErrCode == 1
 }

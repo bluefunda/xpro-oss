@@ -112,8 +112,10 @@ support, optional script splitting) plus a `driver.Connector` built in
   is counted (`ActionErrors`), never a file failure. The source stays read-only to
   the pipeline except through the optional `process.FileOps` (`source.Dir`,
   `source.SFTP`); a lost claim (`fs.ErrNotExist`) is not part of `Files`.
-- Every file is accounted for in `process.Result` (`Inserted + Failed == Files`);
-  never drop a read/parse failure on the floor. `Result.Errors` is capped.
+- Every file is accounted for in `process.Result`
+  (`Inserted + Duplicates + Failed == Files`; `Duplicates` is 0 unless
+  `target.skipDuplicates` is set, and only a driver-typed unique-violation code
+  counts — never error text); never drop a read/parse failure on the floor. `Result.Errors` is capped.
 - `config` stays plain data; env expansion happens after YAML parsing, unknown
   keys are rejected, and `MappingField.Const` is a `*string` so an empty const is
   not mistaken for "store the raw file".

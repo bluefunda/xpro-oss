@@ -34,7 +34,8 @@ that runs as a non-root user (uid 65532) and contains:
   `?wait=true` to block until the run finishes and get its result in the response
   (a client that disconnects does not cancel the run). Runs stop after 30 minutes,
   and on SIGTERM (the partial result stays in `/status`).
-* **Every file is accounted for:** `inserted + failed == files`. Unreadable or
+* **Every file is accounted for:** `inserted + duplicates + failed == files` (`duplicates` is 0 unless
+  `target.skipDuplicates` is set; see the README). Unreadable or
   unparseable files and failed batches appear in `errors` (first 100; `errorsOmitted`
   counts the rest).
 * **SFTP host keys are not verified unless you set `source.sftp.knownHosts`** to an
@@ -113,6 +114,7 @@ environment, so keep secrets out of the file.
 source:
   type: local
   path: "/data/in"            # or type: sftp (see README)
+  # include: ["*.xml"]        # optional name globs; minAge: 30s skips files still being written
   # onSuccess: {action: move, dir: archive}   # so a rerun doesn't re-insert (see "File lifecycle" in the README)
 target:
   db: postgres                # postgres | oracle | hana
@@ -158,6 +160,11 @@ Measured with a local-directory source (details and raw data in
 workers (about 7x over a single worker) and flattens after ~16–32. A good default is `workers: 16`,
 `batchSize: 100`. Larger batches use much more memory for little gain, and on
 PostgreSQL and Oracle very high concurrency can fail (see Troubleshooting).
+
+Peak memory is roughly `workers × batch size × file size`. If file sizes vary, bound the
+last term: `source.maxFileSize` (bytes) fails any larger file before it is read, and the
+top-level `maxBatchBytes` closes a batch early once its files add up past that many bytes.
+Both default to 0 (unlimited).
 
 ## Troubleshooting
 

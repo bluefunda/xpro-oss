@@ -86,7 +86,7 @@ All three paths are covered by unit tests against a fake `database/sql` driver, 
 were also run end to end against live PostgreSQL 16, Oracle Database Free 23ai and
 SAP HANA express 2.00.088 (see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the
 [Compose examples](examples)); live databases are not part of CI. Every file is accounted
-for: `inserted + failed == files`. Unreadable or unparseable files and batch-level
+for: `inserted + duplicates + failed == files` (`duplicates` is 0 unless `target.skipDuplicates` is set). Unreadable or unparseable files and batch-level
 failures (for example a refused connection) are counted in `failed` and listed in
 `Result.Errors` (capped at 100 entries; `errorsOmitted` counts the rest).
 
@@ -98,6 +98,10 @@ failures (for example a refused connection) are counted in `failed` and listed i
 source:
   type: local              # "local" or "sftp"
   path: "./data/in"
+  # maxFileSize: 10485760   # bytes; a larger file fails before it is read (0 = no limit)
+  # include: ["*.xml"]      # path.Match globs on the file name; empty = every top-level file
+  # exclude: ["*.part", "tmp_*"]   # exclude wins over include
+  # minAge: 30s             # skip files modified more recently than this (still uploading)
   # File lifecycle (all off by default). Directories are relative to the source path.
   # onSuccess: {action: move, dir: archive}   # action: none | move | delete; applied after the commit is confirmed
   # onFailure: {action: move, dir: error}     # unreadable, unparseable or rejected files
@@ -126,6 +130,7 @@ target:
   database: "xpro"
   schema: "public"
   sslmode: "disable"
+  # skipDuplicates: false    # count unique-constraint violations as duplicates, not failures (see below)
   # statementTimeout: 30s    # per-batch insert deadline; unset = only the run timeout applies
   # retry:                   # whole-batch transient failures only; defaults shown
   #   attempts: 2            # total tries incl. the first (2 = one retry, 1 = never retry)
@@ -134,6 +139,7 @@ target:
   #   jitter: false          # randomize each pause in [0, delay]
 
 workers: 8
+# maxBatchBytes: 33554432   # close a batch early past this many bytes of input (0 = by batchSize only)
 
 mapping:
   - column: account_number
@@ -159,6 +165,30 @@ string and logs a warning. Unknown keys are rejected (a typo such as `xpth:` is 
 error, not a silent change of behavior). A mapping with `const:` always stores
 that value — even an empty one — while a mapping with neither `xpath` nor `const`
 stores the raw file.
+
+`source.include` / `source.exclude` select files by name (standard `path.Match`
+globs, top level only), and `source.minAge` skips files modified within that window so
+a file still being uploaded is not read half-written; skipped files are reported as
+`skipped` in the run result and picked up by a later run. `limit` applies after
+filtering. For SFTP, `minAge` compares the server's modification time with this host's
+clock, so keep the two roughly in sync.
+
+Memory use is roughly `workers × batch size × file size` (see
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)). `source.maxFileSize` counts a larger file as
+failed, with a clear error, instead of loading it, and `maxBatchBytes` closes a batch early
+once its files' sizes add up past that many bytes (a single larger file gets its own batch).
+Both default to 0 (unlimited).
+
+By default, re-running files that are already loaded fails their rows on your unique
+constraint. Set `target.skipDuplicates: true` to count a row rejected by a unique
+constraint as a **duplicate** instead (reported as `duplicates` in the run result): it is
+neither inserted nor failed, and the rest of the batch is unaffected. This needs a unique
+constraint covering your idempotency key. The key must come from the XML content through
+an XPath mapping (for example a document or bill ID element); a mapping cannot read the
+file name, and a `const` is the same for every file. xpro-oss does not create the constraint. Only the
+database's typed unique-violation code is recognised (Postgres SQLSTATE `23505`, Oracle
+`ORA-00001`, HANA error `301`); any other row error still fails the row, and an uncertain
+commit is still never retried.
 
 A batch is retried only when its whole transaction failed with a transient error
 (dropped or refused connection, EOF, network timeout). Partial failures, server-side

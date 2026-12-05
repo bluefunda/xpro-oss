@@ -42,6 +42,15 @@ type Options struct {
 	RetryJitter      bool
 	StatementTimeout time.Duration
 
+	// Memory bounds; see process.Pipeline. 0 = unlimited.
+	MaxFileSize   int64
+	MaxBatchBytes int64
+
+	// File selection; see process.Pipeline.
+	Include []string
+	Exclude []string
+	MinAge  time.Duration
+
 	// File lifecycle; see process.Pipeline. The zero value leaves files alone.
 	OnSuccess process.Action
 	OnFailure process.Action

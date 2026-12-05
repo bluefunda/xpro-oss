@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"time"
@@ -28,6 +29,12 @@ type AppConfig struct {
 
 	// Workers bounds how many batches process concurrently. Defaults to 8.
 	Workers int `yaml:"workers"`
+
+	// MaxBatchBytes closes a batch early once its files' listed sizes add up
+	// past this many bytes (0 = batches are bounded by batchSize only). Peak
+	// memory is roughly workers x batch size x file size; this bounds it when
+	// file sizes vary.
+	MaxBatchBytes int64 `yaml:"maxBatchBytes"`
 }
 
 // SourceConfig describes where XML files are read from.
@@ -36,6 +43,23 @@ type SourceConfig struct {
 	Type string     `yaml:"type"`
 	Path string     `yaml:"path"`
 	SFTP SFTPConfig `yaml:"sftp"`
+
+	// MaxFileSize is the largest file, in bytes, that will be read (0 = no
+	// limit). A larger file is counted as failed with a clear error instead
+	// of being loaded into memory.
+	MaxFileSize int64 `yaml:"maxFileSize"`
+
+	// Include and Exclude select files by base name with path.Match globs
+	// (e.g. "*.xml"). A file is processed if Include is empty or any pattern
+	// matches, and no Exclude pattern matches (Exclude wins).
+	Include []string `yaml:"include"`
+	Exclude []string `yaml:"exclude"`
+
+	// MinAge skips files modified more recently than this (e.g. "30s"), so a
+	// file that is still being uploaded is not read half-written; it is
+	// picked up by a later run. 0 = no age check. For SFTP the server's
+	// modification time is compared with this host's clock.
+	MinAge time.Duration `yaml:"minAge"`
 
 	// OnSuccess / OnFailure say what happens to each file once its outcome is
 	// known: nothing (default), move into a directory, or delete. OnSuccess is
@@ -121,6 +145,13 @@ type TargetConfig struct {
 	// Ignored by oracle.
 	SSLMode string `yaml:"sslmode"`
 
+	// SkipDuplicates counts a row rejected by a unique constraint as a
+	// duplicate instead of a failure, so re-running the same files is safe and
+	// quiet. It needs a unique constraint covering the user's idempotency key
+	// (an XPath-mapped business ID from the XML, not the file name); xpro-oss
+	// does not create one.
+	SkipDuplicates bool `yaml:"skipDuplicates"`
+
 	// Retry tunes the inline retry of a batch whose whole transaction failed
 	// with a transient error. The zero value keeps the defaults: one retry
 	// after 1 s, no jitter.
@@ -192,6 +223,15 @@ func Load(path string) (*AppConfig, error) {
 	if err := cfg.Source.validateLifecycle(); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if err := validateGlobs(cfg.Source.Include, "source.include"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := validateGlobs(cfg.Source.Exclude, "source.exclude"); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if cfg.Source.MinAge < 0 {
+		return nil, fmt.Errorf("parse %s: source.minAge must not be negative", path)
+	}
 
 	if cfg.Source.Type == "" {
 		cfg.Source.Type = "local"
@@ -201,6 +241,9 @@ func Load(path string) (*AppConfig, error) {
 	}
 	if cfg.Workers <= 0 {
 		cfg.Workers = 8
+	}
+	if cfg.Source.MaxFileSize < 0 || cfg.MaxBatchBytes < 0 {
+		return nil, fmt.Errorf("parse %s: maxFileSize and maxBatchBytes must not be negative", path)
 	}
 	return &cfg, nil
 }
@@ -225,6 +268,17 @@ func (s SourceConfig) validateLifecycle() error {
 		}
 		if a := s.OnSuccess.Action; a == "" || a == "none" {
 			return errors.New("source.claimDir needs source.onSuccess (move or delete), or processed files would pile up in it")
+		}
+	}
+	return nil
+}
+
+// validateGlobs rejects malformed path.Match patterns at load time, so a typo
+// fails startup instead of every run.
+func validateGlobs(patterns []string, field string) error {
+	for _, p := range patterns {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("%s: pattern %q: %w", field, p, err)
 		}
 	}
 	return nil
