@@ -41,6 +41,11 @@ type Options struct {
 	RetryMaxDelay    time.Duration
 	RetryJitter      bool
 	StatementTimeout time.Duration
+
+	// File selection; see process.Pipeline.
+	Include []string
+	Exclude []string
+	MinAge  time.Duration
 }
 
 // Handlers holds the dependencies every HTTP handler needs.

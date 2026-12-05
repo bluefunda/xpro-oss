@@ -59,6 +59,13 @@ type Pipeline struct {
 	// failed, not retried: db.Retryable treats context.DeadlineExceeded as
 	// non-retryable because the outcome of a timed-out commit is unknown.
 	StatementTimeout time.Duration
+
+	// File selection, applied to each file's base name before Limit. Include
+	// and Exclude are path.Match globs (Exclude wins; empty Include = all).
+	// MinAge skips files modified more recently than this; 0 = no check.
+	Include []string
+	Exclude []string
+	MinAge  time.Duration
 }
 
 // defaultMaxAttempts keeps the original "retry once" behaviour.
@@ -75,8 +82,11 @@ type Result struct {
 	Duplicates int `json:"duplicates,omitempty"`
 	// Failed counts files that were not inserted: unreadable, unparseable,
 	// rejected by the database, or never started because the run was cancelled.
-	Failed  int      `json:"failed"`
-	Batches int      `json:"batches"`
+	Failed  int `json:"failed"`
+	Batches int `json:"batches"`
+	// Skipped counts files left for a later run because they were newer than
+	// MinAge. They are not part of Files.
+	Skipped int      `json:"skipped,omitempty"`
 	Errors  []string `json:"errors,omitempty"`
 	// ErrorsOmitted counts failures beyond the MaxErrors kept in Errors.
 	ErrorsOmitted int           `json:"errorsOmitted,omitempty"`
@@ -111,11 +121,12 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("list source: %w", err)
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !e.IsDir() {
-			names = append(names, e.Name())
-		}
+	names, tooNew, err := p.selectFiles(entries, log)
+	if err != nil {
+		return Result{}, fmt.Errorf("select files: %w", err)
+	}
+	if tooNew > 0 {
+		log.Info("skipped files newer than minAge", "count", tooNew, "minAge", p.MinAge)
 	}
 	if p.Limit > 0 && len(names) > p.Limit {
 		names = names[:p.Limit]
@@ -136,7 +147,7 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	res := Result{Files: len(names), Batches: len(batches)}
+	res := Result{Files: len(names), Batches: len(batches), Skipped: tooNew}
 
 	skipped := 0
 dispatch:

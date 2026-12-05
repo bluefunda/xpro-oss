@@ -114,6 +114,7 @@ environment, so keep secrets out of the file.
 source:
   type: local
   path: "/data/in"            # or type: sftp (see README)
+  # include: ["*.xml"]        # optional name globs; minAge: 30s skips files still being written
 target:
   db: postgres                # postgres | oracle | hana
   table: "public.records"

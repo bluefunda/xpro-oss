@@ -127,6 +127,9 @@ func (h *Handlers) run(limit int) (process.Result, error) {
 		RetryMaxDelay:    h.opts.RetryMaxDelay,
 		RetryJitter:      h.opts.RetryJitter,
 		StatementTimeout: h.opts.StatementTimeout,
+		Include:          h.opts.Include,
+		Exclude:          h.opts.Exclude,
+		MinAge:           h.opts.MinAge,
 	}
 	return p.Run(ctx)
 }
