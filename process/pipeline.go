@@ -141,7 +141,8 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 		maxErrors = defaultMaxErrors
 	}
 
-	if _, err := p.fileOps(); err != nil {
+	ops, err := p.fileOps()
+	if err != nil {
 		return Result{}, err
 	}
 
@@ -178,9 +179,18 @@ func (p *Pipeline) Run(ctx context.Context) (Result, error) {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	res := Result{Files: len(names) + len(oversized), Failed: len(oversized), Batches: len(batches), Skipped: tooNew}
-	for _, e := range oversized {
-		log.Error("file too large", "err", e)
-		res.addError(maxErrors, e.Error())
+	for _, r := range oversized {
+		log.Error("file too large", "err", r.err)
+		res.addError(maxErrors, r.err.Error())
+		// A file refused for its size never reaches a batch, so give it the
+		// same OnFailure treatment here; otherwise it would sit in the source
+		// and be failed again on every run.
+		if ops != nil {
+			if aerr := apply(ops, log, p.OnFailure, tracked{name: r.name, loc: r.name}, "failure"); aerr != nil {
+				res.ActionErrors++
+				res.addError(maxErrors, aerr.Error())
+			}
+		}
 	}
 
 	skipped := 0

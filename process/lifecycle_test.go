@@ -269,3 +269,29 @@ func TestLifecycle_SourceWithoutFileOpsIsRejected(t *testing.T) {
 		t.Errorf("plain fs.FS: res = %+v, err = %v", res, err)
 	}
 }
+
+func TestLifecycle_OversizedFileGetsOnFailure(t *testing.T) {
+	src, root, list := lifeDir(t, "ok.xml")
+	big := "<Root><Account><Number>" + strings.Repeat("9", 4096) + "</Number></Account></Root>"
+	if err := os.WriteFile(filepath.Join(root, "big.xml"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := (&Pipeline{
+		Source: src, Mapping: compileMapping(t), Target: &outcomeTarget{}, MaxFileSize: 1024,
+		OnSuccess: Action{Type: "move", Dir: "archive"}, OnFailure: Action{Type: "move", Dir: "error"},
+	}).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Files != 2 || res.Inserted != 1 || res.Failed != 1 || res.ActionErrors != 0 {
+		t.Fatalf("res = %+v", res)
+	}
+	if !eq(list("archive"), "ok.xml") || !eq(list("error"), "big.xml") || len(list("")) != 0 {
+		t.Errorf("archive=%v error=%v source=%v", list("archive"), list("error"), list(""))
+	}
+	// A second run finds nothing left to fail.
+	res, _ = (&Pipeline{Source: src, Mapping: compileMapping(t), Target: &outcomeTarget{}, MaxFileSize: 1024, OnFailure: Action{Type: "move", Dir: "error"}}).Run(context.Background())
+	if res.Files != 0 || res.Failed != 0 {
+		t.Errorf("rerun res = %+v, want nothing to process", res)
+	}
+}
