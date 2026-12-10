@@ -51,7 +51,7 @@ COPY --from=builder /xpro-oss /xpro-oss
 COPY --from=builder /migrate /migrate
 COPY config.yaml /config.yaml
 # License texts travel with the binary (Apache-2.0 / BSD / MIT / LGPL notices).
-COPY LICENSE THIRD_PARTY_LICENSES /licenses/
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /licenses/
 COPY licenses/xmlpath-LICENSE /licenses/xmlpath-LICENSE
 
 EXPOSE 8080
