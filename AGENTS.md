@@ -175,7 +175,7 @@ wiring and the happy-path server loop (which need a live database) are untested.
 ## Pipeline (pre-wired to org-wide reusable workflows)
 
 ```
-PR opened     → go-review.yml        advisory Claude Code review comment
+PR ready      → go-review.yml        advisory BlueFunda AI (bai) review comment; again with the `review` label
 PR opened     → pr-title-check.yml   enforce conventional commit title
 PR + main     → ci.yml               build, test (race), vet
 

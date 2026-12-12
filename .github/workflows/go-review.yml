@@ -1,8 +1,12 @@
 name: Go Review
 
+# Advisory review by BlueFunda AI (bai) when a PR is opened or marked ready,
+# and again when the "review" label is added. Drafts and bot PRs are skipped
+# by the shared workflow (bluefunda/.github#51).
 on:
   pull_request:
     branches: [main]
+    types: [opened, reopened, ready_for_review, labeled]
 
 jobs:
   go-review:
@@ -11,4 +15,4 @@ jobs:
       pr-number: ${{ github.event.pull_request.number }}
     secrets:
       GH_PAT: ${{ secrets.GH_PAT }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      BAI_CLIENT_SECRET: ${{ secrets.BAI_CLIENT_SECRET }}
