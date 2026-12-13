@@ -8,6 +8,13 @@ updates:
     open-pull-requests-limit: 5
     labels:
       - dependencies
+    groups:
+      go-modules:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: docker
     directory: /
@@ -16,6 +23,13 @@ updates:
       day: monday
     labels:
       - dependencies
+    groups:
+      docker-images:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: /
@@ -24,3 +38,7 @@ updates:
       day: monday
     labels:
       - dependencies
+    groups:
+      github-actions:
+        patterns:
+          - "*"
